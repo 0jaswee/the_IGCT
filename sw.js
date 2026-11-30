@@ -1,4 +1,4 @@
-const CACHE = 'igct-shell-v12';
+const CACHE = 'igct-shell-v13';
 const SHELL = [
   './', './index.html', './join.html', './login.html', './club.html', './doodle.html',
   './styles.css', './club-games.css', './app.js', './drawing.js', './firebase-config.js',
@@ -25,10 +25,10 @@ self.addEventListener('fetch', event => {
     const cache = await caches.open(CACHE);
     try {
       const response = await fetch(event.request, { cache: 'no-cache' });
-      if (response.ok && (!event.request.url.includes('?') || requestedVersion === '12')) await cache.put(url.href, response.clone());
+      if (response.ok && (!event.request.url.includes('?') || requestedVersion === '13')) await cache.put(url.href, response.clone());
       return response;
     } catch {
-      return ((!requestedVersion || requestedVersion === '12') && await cache.match(url.href)) || Response.error();
+      return ((!requestedVersion || requestedVersion === '13') && await cache.match(url.href)) || Response.error();
     }
   })());
 });

@@ -8,7 +8,7 @@ import {
   deleteDoc, query, orderBy, limit, onSnapshot, runTransaction, serverTimestamp,
   increment, writeBatch
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { setupDrawingTools } from './drawing.js?v=12';
+import { setupDrawingTools } from './drawing.js?v=13';
 import { firebaseConfig } from './firebase-config.js';
 
 const firebaseApp = initializeApp(firebaseConfig);
@@ -62,7 +62,7 @@ function authFriendlyError(error) {
     'auth/invalid-email': 'That username could not be used. Try a different one.',
     'auth/weak-password': 'Could not create the account. Please choose a different PIN.',
     'auth/too-many-requests': 'Too many tries right now. Take a little break, then ask a grown-up for help.',
-    'permission-denied': 'The group setup is not ready yet. Ask the grown-up who is helping your team.',
+    'permission-denied': 'We could not open this team. Ask your admin to check your membership and Firebase access.',
     'unavailable': 'The club is having a little connection problem. Try again soon.'
   };
   return errors[error?.code] || errors[error?.code?.replace('firestore/','')] || 'Something went wrong. Ask your grown-up for help.';
@@ -72,7 +72,15 @@ const teamDoc = (...path) => teamScope ? doc(db, 'teams', teamScope, ...path) : 
 const teamCollection = (...path) => teamScope ? collection(db, 'teams', teamScope, ...path) : collection(db, ...path);
 const teamLink = uid => doc(db, 'userTeams', uid);
 async function loadTeamScope(uid) {
-  teamScope = (await getDoc(teamLink(uid))).data()?.teamId || '';
+  try {
+    teamScope = (await getDoc(teamLink(uid))).data()?.teamId || '';
+  } catch (error) {
+    // Older Firebase rules may allow original IGCT members to read only their legacy membership.
+    if (error.code !== 'permission-denied') throw error;
+    const legacy = await getDoc(doc(db, 'members', uid));
+    if (legacy.data()?.status !== 'active') throw error;
+    teamScope = '';
+  }
 }
 function splitInvite(code) {
   const match = /^(?:([A-Za-z0-9]{20})\.)?([A-Za-z0-9_-]{32})$/.exec(code);
@@ -123,7 +131,6 @@ async function makeAvatar(file) {
   }
 }
 
-// First account initializes the team as admin. The QR is created only after that account exists.
 byId('join-form')?.addEventListener('submit', async event => {
   event.preventDefault();
   writeFormError('join-error', '');
@@ -132,6 +139,10 @@ byId('join-form')?.addEventListener('submit', async event => {
   const pin = byId('pin').value;
   const pinAgain = byId('pin-again').value;
   const invite = (byId('invite-code')?.value || '').trim();
+  if (invite) {
+    try { splitInvite(invite); }
+    catch { return writeFormError('join-error', 'Check your invite code or scan the team QR again.'); }
+  }
   const joinPassword = byId('join-password').value.trim();
   const teamName = byId('team-name').value.trim().replace(/\s+/gu, ' ');
   if (!invite && joinPassword && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'’.!-]{1,39}$/u.test(teamName)) {
@@ -162,31 +173,9 @@ byId('join-form')?.addEventListener('submit', async event => {
         throw signInError;
       }
     }
-    const uid = credential.user.uid;
-    let result;
-    if (invite) {
-      const parsed = splitInvite(invite);
-      teamScope = parsed.teamId;
-      const inviteProof = await digestText(parsed.raw);
-      await runTransaction(db, async tx => {
-        const [membership, route] = await Promise.all([tx.get(memberRef(uid)), tx.get(teamLink(uid))]);
-        if (route.exists() && route.data().teamId !== teamScope) throw new Error('ALREADY_ON_TEAM');
-        if (membership.exists()) {
-          if (membership.data().status !== 'active') throw new Error('MEMBERSHIP_REMOVED');
-          return;
-        }
-        const ticket = await tx.get(teamDoc('invites', inviteProof));
-        if (ticket.data()?.active !== true) throw new Error('BAD_INVITE');
-        const createdAt = serverTimestamp();
-        tx.set(memberRef(uid), { uid, role: 'member', status: 'active', chatMuted: false,
-          uploadsDisabled: false, inviteProof, createdAt });
-        if (teamScope) tx.set(teamLink(uid), { teamId: teamScope });
-        tx.set(profileRef(uid), { uid, username, nickname, avatar: '🦊', createdAt });
-      });
-      result = {};
-    } else {
-      result = await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, invite: '', teamName });
-    }
+    const result = invite
+      ? await callClubFunction('joinClubByInvite', { username, nickname, invite })
+      : await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, teamName });
     if (result.invite) {
       try { sessionStorage.setItem('igct_invite_' + credential.user.uid, splitInvite(result.invite).raw); }
       catch { /* The admin can generate a new invite if local storage is blocked. */ }
@@ -195,18 +184,14 @@ byId('join-form')?.addEventListener('submit', async event => {
   } catch (error) {
     const rejected = ['functions/invalid-argument', 'functions/permission-denied',
       'functions/failed-precondition', 'functions/resource-exhausted'].includes(error.code);
-    if (created && credential && (rejected || error.message === 'BAD_INVITE' || (invite && error.code === 'permission-denied'))) {
+    if (created && credential && rejected) {
       try { await deleteUser(credential.user); } catch { /* A later retry can recover the login. */ }
     }
     if (credential && auth.currentUser?.uid === credential.user.uid) {
       try { await signOut(auth); } catch { /* The member rules still protect the club. */ }
     }
-    const message = error.message === 'BAD_INVITE' ? 'That invite code expired or is incorrect. Ask for a fresh code.'
-      : error.message === 'ALREADY_ON_TEAM' ? 'This username already belongs to another team.'
-      : error.message === 'MEMBERSHIP_REMOVED' ? 'This account is no longer a team member. Ask your admin for help.'
-      : invite && error.code === 'permission-denied' ? 'This invite could not be accepted. Ask your admin for a fresh code or to check the Firebase rules.'
-      : rejected ? error.message
-      : String(error.code).startsWith('functions/') ? clubFunctionError(error, 'Team creation')
+    const message = rejected ? error.message
+      : String(error.code).startsWith('functions/') ? clubFunctionError(error, invite ? 'Joining by invite' : 'Team creation')
       : authFriendlyError(error);
     writeFormError('join-error', message);
   } finally {

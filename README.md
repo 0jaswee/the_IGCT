@@ -122,11 +122,13 @@ Daily Puzzle now rotates through number patterns, reverse operations, ordering, 
 
 These changes do not require new Firestore rules for the name field or puzzle. The archive includes the existing matching rules for fresh deployments.
 
-## Build 12: Super Admin and separate teams
+## Build 13: Super Admin and separate teams
 
 Choose Super Admin Login on the homepage, or open admin.html directly, to manage all teams. Each newly created team has its own members, chat, votes, drawings, and scores. Existing IGCT data stays in the Legacy team, and existing invite codes still work for that team. A username belongs to one team. To create another team, use another member username. Each team still requires the Firebase creation secret.
 
 The Super Admin page uses a separate Firebase sign-in session. Signing in or out there leaves the member's session on the same browser intact.
+
+Use Create team to make an empty team and share its invite with the person who should become its first team admin. After the first signup, anyone else using that invite joins as a regular member. Super Admin can edit a member's nickname, change their role, mute chat, pause uploads, and remove or restore access.
 
 Delete team disables member access and new joins immediately. Restore team makes it available again. Team records and drawings remain stored. The dashboard can rename teams, replace invites, change member roles, restore or pause membership, and repair chat or art permissions. Changes are recorded in superAdminAudit. The weekly art workflow processes active teams separately.
 
@@ -134,11 +136,12 @@ Delete team disables member access and new joins immediately. Restore team makes
 
 1. In Firebase Authentication, enable Email/Password and add the user `ojaswee@superadmin.igct.invalid` if the account is missing. Set a private initial password in Firebase.
 2. With project-owner Application Default Credentials configured, run npm --prefix functions install and then node functions/grant-super-admin.mjs. This grants the server-side superAdmin claim to that one account.
-3. Confirm Cloud Functions is available on Blaze. Set IGCT_JOIN_PASSWORD with firebase functions:secrets:set IGCT_JOIN_PASSWORD --project igct-game-changers-club. Deploy from this folder:
+3. Confirm Cloud Functions is available on Blaze. Set `IGCT_JOIN_PASSWORD` if it is missing from Firebase. It is used for password-gated team creation from the member signup page. Deploy from this folder before uploading the website:
    
    firebase deploy --project igct-game-changers-club --only functions,firestore:rules
 
-4. Upload the website files to the GitHub Pages publishing folder. Check that the homepage footer shows Build 12 and choose Super Admin Login. Sign in as `ojaswee` and check that the dashboard loads the team list. Use Change password to update the administrator password.
+4. Confirm `joinClubByInvite`, `registerClubMember`, and `manageSuperAdmin` are deployed to `asia-south1`. The invite function uses the team code without reading the creation secret.
+5. Upload the website files to the GitHub Pages publishing folder. Check that the homepage footer shows Build 13 and choose Super Admin Login. Sign in as `ojaswee` and check that the dashboard loads the team list. Use Change password to update the administrator password.
 
 ### If team creation fails
 

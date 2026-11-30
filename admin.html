@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>IGCT Super Admin</title>
-  <link rel="stylesheet" href="styles.css?v=12">
-  <link rel="stylesheet" href="admin.css?v=12">
-  <script type="module" src="admin.js?v=12"></script>
+  <link rel="stylesheet" href="styles.css?v=13">
+  <link rel="stylesheet" href="admin.css?v=13">
+  <script type="module" src="admin.js?v=13"></script>
 </head>
 <body>
   <main class="management">
@@ -31,7 +31,12 @@
           <button class="button button-purple">Save password</button>
         </form>
       </details>
-      <section class="management-card"><h2>Teams</h2><div id="admin-teams"></div>
+      <section class="management-card"><h2>Teams</h2>
+        <form id="create-team">
+          <label>New team name <input name="name" minlength="2" maxlength="40" required></label>
+          <button class="button button-purple">Create team</button>
+        </form>
+        <div id="admin-teams"></div>
         <button class="button button-light" id="more-teams" hidden>More teams</button>
       </section>
       <section class="management-card" id="admin-team-detail" hidden><h2 id="member-heading">Members</h2>

@@ -8,6 +8,14 @@ const isUid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.tes
 const collectionFor = (db, teamId, name) =>
   teamId === 'legacy' ? db.collection(name) : db.collection('teams').doc(teamId).collection(name);
 
+function teamName(value) {
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : '';
+  if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'.!-]{1,39}$/u.test(name)) {
+    throw new HttpsError('invalid-argument', 'Enter a team name with 2 to 40 characters.');
+  }
+  return name;
+}
+
 export const manageSuperAdmin = onCall({ region: 'asia-south1', maxInstances: 2 }, async request => {
   const actor = request.auth?.uid;
   if (!actor || request.auth.token.superAdmin !== true) {
@@ -20,6 +28,21 @@ export const manageSuperAdmin = onCall({ region: 'asia-south1', maxInstances: 2 
   }
   const db = getFirestore();
   const { action, teamId, uid, field, value, cursor } = request.data || {};
+  if (action === 'createTeam') {
+    const name = teamName(value);
+    const team = db.collection('teams').doc();
+    const raw = randomBytes(24).toString('base64url');
+    const proof = createHash('sha256').update(raw).digest('hex');
+    const createdAt = FieldValue.serverTimestamp();
+    const batch = db.batch();
+    batch.create(team, { groupName: name, status: 'pending', createdAt, creatorUid: actor });
+    batch.create(team.collection('system').doc('club'), { groupName: name, inviteHash: proof, createdAt });
+    batch.create(team.collection('system').doc('groupInfo'), { groupName: name, createdAt });
+    batch.create(team.collection('invites').doc(proof), { active: true, createdBy: actor, createdAt });
+    batch.create(db.collection('superAdminAudit').doc(), { actor, teamId: team.id, action, time: createdAt });
+    await batch.commit();
+    return { team: { id: team.id, name, status: 'pending' }, code: `${team.id}.${raw}` };
+  }
   if (action === 'listTeams') {
     let query = db.collection('teams').orderBy(FieldPath.documentId()).limit(51);
     if (isTeamId(cursor)) query = query.startAfter(cursor);
@@ -73,13 +96,12 @@ export const manageSuperAdmin = onCall({ region: 'asia-south1', maxInstances: 2 
     const time = FieldValue.serverTimestamp();
     let detail = {};
     if (action === 'deleteTeam' || action === 'restoreTeam') {
-      const wanted = action === 'deleteTeam' ? 'deleted' : 'active';
+      const wanted = action === 'deleteTeam' ? 'deleted' :
+        (teamId === 'legacy' || settings.data().adminUid ? 'active' : 'pending');
       tx.set(team, { groupName: settings.data().groupName || 'IGCT', status: wanted, updatedAt: time }, { merge: true });
+      detail = { status: wanted };
     } else if (action === 'renameTeam') {
-      const name = typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : '';
-      if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'’.!-]{1,39}$/u.test(name)) {
-        throw new HttpsError('invalid-argument', 'Enter a team name with 2 to 40 characters.');
-      }
+      const name = teamName(value);
       tx.set(team, { groupName: name, status, updatedAt: time }, { merge: true });
       tx.update(club, { groupName: name });
       tx.set(info, { groupName: name }, { merge: true });
@@ -88,15 +110,19 @@ export const manageSuperAdmin = onCall({ region: 'asia-south1', maxInstances: 2 
       if (!isUid(uid)) throw new HttpsError('invalid-argument', 'Choose a member.');
       const allowed = (['chatMuted', 'uploadsDisabled'].includes(field) && typeof value === 'boolean') ||
         (field === 'role' && ['admin', 'member'].includes(value)) ||
-        (field === 'status' && ['active', 'removed'].includes(value));
+        (field === 'status' && ['active', 'removed'].includes(value)) ||
+        (field === 'nickname' && typeof value === 'string' && value.trim().length >= 2 && value.length <= 20);
       if (!allowed) throw new HttpsError('invalid-argument', 'Invalid member change.');
       const [member, profile] = await Promise.all([tx.get(members.doc(uid)), tx.get(profiles.doc(uid))]);
       if (!member.exists) throw new HttpsError('not-found', 'Member not found.');
-      if (value === 'active' && !profile.exists) throw new HttpsError('failed-precondition', 'This member profile was deleted earlier and cannot be restored here.');
-      tx.update(member.ref, { [field]: value });
+      if ((field === 'nickname' || (field === 'status' && value === 'active')) && !profile.exists) {
+        throw new HttpsError('failed-precondition', 'This member profile was deleted earlier.');
+      }
+      if (field === 'nickname') tx.update(profile.ref, { nickname: value.trim() });
+      else tx.update(member.ref, { [field]: value });
       detail = { uid, field, value };
     } else if (action === 'rotateInvite') {
-      if (status !== 'active') throw new HttpsError('failed-precondition', 'Restore the team first.');
+      if (status === 'deleted') throw new HttpsError('failed-precondition', 'Restore the team first.');
       const invites = collectionFor(db, teamId, 'invites');
       const raw = randomBytes(24).toString('base64url');
       const proof = createHash('sha256').update(raw).digest('hex');
@@ -108,7 +134,7 @@ export const manageSuperAdmin = onCall({ region: 'asia-south1', maxInstances: 2 
       return { code: teamId === 'legacy' ? raw : teamId + '.' + raw };
     } else throw new HttpsError('invalid-argument', 'Unknown management action.');
     tx.create(audit, { actor, teamId, action, detail, time });
-    return { ok: true };
+    return { ok: true, ...detail };
   });
 });
 

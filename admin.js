@@ -102,12 +102,13 @@ async function loadTeams(append = false) {
     const row = document.createElement('div');
     row.className = 'management-row';
     const name = document.createElement('strong');
-    name.textContent = team.name + (team.status === 'deleted' ? ' (deleted)' : '');
+    const label = { deleted: ' (deleted)', pending: ' (waiting for first admin)' };
+    name.textContent = team.name + (label[team.status] || '');
     row.append(name, button('View members', () => pickTeam(team)));
     list.append(row);
   }
 }
-async function pickTeam(team) {
+async function pickTeam(team, invite = '') {
   selected = team;
   viewVersion++;
   get('admin-team-detail').hidden = false;
@@ -116,6 +117,7 @@ async function pickTeam(team) {
   get('team-status').textContent = team.status === 'deleted' ? 'Restore team' : 'Delete team';
   get('rotate-code').disabled = team.status === 'deleted';
   get('new-invite-code').textContent = '';
+  if (invite) showInvite(invite);
   get('admin-members').textContent = 'Loading members…';
   await loadMembers();
 }
@@ -146,14 +148,45 @@ async function loadMembers(append = false) {
       button(member.chatMuted ? 'Unmute chat' : 'Mute chat', () => update('chatMuted', !member.chatMuted)),
       button(member.uploadsDisabled ? 'Allow art' : 'Pause art', () => update('uploadsDisabled', !member.uploadsDisabled))
     );
-    if (member.hasProfile) actions.append(button(member.status === 'active' ? 'Pause membership' : 'Restore membership',
-      () => update('status', member.status === 'active' ? 'removed' : 'active')));
+    if (member.hasProfile) {
+      actions.append(button('Edit nickname', async () => {
+        const nickname = prompt('New nickname', member.nickname)?.trim();
+        if (nickname && nickname !== member.nickname) await update('nickname', nickname);
+      }));
+      actions.append(button(member.status === 'active' ? 'Remove member' : 'Restore member', async () => {
+        const removing = member.status === 'active';
+        if (removing && !confirm('Remove this member from the team? You can restore their access here.')) return;
+        await update('status', removing ? 'removed' : 'active');
+      }));
+    }
     row.append(name, actions);
     list.append(row);
   }
 }
 get('more-teams').onclick = event => busy(event.currentTarget, () => loadTeams(true));
 get('more-members').onclick = event => busy(event.currentTarget, () => loadMembers(true));
+
+function showInvite(code) {
+  const invite = new URL('join.html', location.href);
+  invite.searchParams.set('invite', code);
+  const link = document.createElement('a');
+  link.href = invite.href;
+  link.textContent = 'Open invite';
+  get('new-invite-code').replaceChildren('Invite code: ' + code + ' ', link);
+}
+
+get('create-team').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const value = new FormData(form).get('name').trim();
+  busy(event.submitter, async () => {
+    const { team, code } = await call('createTeam', { value });
+    form.reset();
+    await pickTeam(team, code);
+    await loadTeams();
+    notice('Team created. Share this invite with its first admin.');
+  });
+};
 get('rename-team').onsubmit = event => {
   event.preventDefault();
   const team = selected;
@@ -170,9 +203,9 @@ get('team-status').onclick = event => {
   const removing = team.status !== 'deleted';
   if (removing && !confirm('Delete this team and block member access? You can restore it from this dashboard.')) return;
   busy(event.currentTarget, async () => {
-    await call(removing ? 'deleteTeam' : 'restoreTeam', { teamId: team.id });
+    const { status } = await call(removing ? 'deleteTeam' : 'restoreTeam', { teamId: team.id });
     await loadTeams();
-    if (selected?.id === team.id) await pickTeam({ ...team, status: removing ? 'deleted' : 'active' });
+    if (selected?.id === team.id) await pickTeam({ ...team, status });
     notice(removing ? 'Team deleted. It can be restored here.' : 'Team restored.');
   });
 };
@@ -181,7 +214,7 @@ get('rotate-code').onclick = event => {
   if (!confirm('Replace the team invite? Its old code and QR link will stop working.')) return;
   busy(event.currentTarget, async () => {
     const { code } = await call('rotateInvite', { teamId: team.id });
-    if (selected?.id === team.id) get('new-invite-code').textContent = 'New invite code: ' + code;
+    if (selected?.id === team.id) showInvite(code);
   });
 };
 onAuthStateChanged(auth, async user => {
