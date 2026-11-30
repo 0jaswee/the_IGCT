@@ -3,15 +3,15 @@ import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
   reauthenticateWithCredential, EmailAuthProvider, updatePassword
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js';
+import { getFirestore } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
+import { teamManagement } from './admin-store.js?v=14';
 
 const app = initializeApp(firebaseConfig, 'igct-super-admin');
 const auth = getAuth(app);
-const endpoint = httpsCallable(getFunctions(app, 'asia-south1'), 'manageSuperAdmin');
+const call = teamManagement(getFirestore(app), auth);
 const get = id => document.getElementById(id);
 const notice = message => { get('admin-notice').textContent = message; };
-const call = async (action, data = {}) => (await endpoint({ action, ...data })).data;
 const adminEmail = id => id.trim().toLowerCase() + '@superadmin.igct.invalid';
 let teamCursor = '';
 let memberCursor = '';
@@ -28,14 +28,11 @@ function adminError(error) {
     case 'auth/operation-not-allowed':
       return 'Ask the Firebase project owner to enable Email/Password sign-in.';
     case 'auth/network-request-failed':
-    case 'functions/unavailable':
-    case 'functions/deadline-exceeded':
+    case 'unavailable':
+    case 'deadline-exceeded':
       return 'Could not reach Firebase. Try again in a moment.';
-    case 'functions/internal':
-      return 'Firebase could not complete the request. Ask the project owner to check the manageSuperAdmin logs.';
-    case 'functions/not-found':
-      if (!error.message?.includes('Team')) return 'Ask the Firebase project owner to check the manageSuperAdmin deployment in asia-south1.';
-      break;
+    case 'permission-denied':
+      return 'Firebase blocked the change. Check that the Build 14 Firestore rules are published and sign in again.';
   }
   return error.message || 'The request could not be completed.';
 }

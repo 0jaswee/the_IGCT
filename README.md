@@ -2,6 +2,16 @@
 
 Mobile-first club site for **THE INVENCIABLE GAME CHANGERS TEAM (IGCT)**. It uses GitHub Pages for the website and Firebase Authentication + Cloud Firestore for shared profiles, group chat, doodles, game scores, and member controls.
 
+## Build 14 on Firebase Spark
+
+This build uses Firebase Authentication and Firestore for the Super Admin dashboard, team creation, and invite signup. Keep the existing Firebase project and `ojaswee` account. The Super Admin permission set on that account is required for team management.
+
+1. Publish this ZIP's `firestore.rules` in Firebase Console → Firestore Database → Rules. Alternatively, from this folder in an authorized Cloud Shell run `npx --yes firebase-tools@latest deploy --project igct-game-changers-club --only firestore:rules`.
+2. Upload the website files to the GitHub Pages publishing folder. Include `admin-store.js`. Verify that the homepage says Build 14. The remaining instructions for Functions deployment describe older builds.
+3. Sign in through Super Admin Login. Open the existing IGCT team to manage its members, or use Create team and share the generated invite with the intended team admin. The first person to accept the invite becomes the team admin. Later signups with that invite become members.
+
+New teams are created from the Super Admin dashboard. Team creation by a shared password is disabled in the member signup form. Invite signup, member sign-in, and the Super Admin's own Change password work with Spark. Resetting another member's PIN through the website still requires the existing Cloud Functions. Automatic Sunday results still use the existing GitHub Actions workflow and its credentials.
+
 ## Included features
 
 - Separate welcome, join, login, and club pages.
@@ -150,4 +160,3 @@ Check registerClubMember in Firebase Functions and read its logs. Confirm it is 
    firebase functions:log --project igct-game-changers-club --only registerClubMember
 
 Deploy the new web files and Firestore rules together. They contain the scope lookup used for each team. Do not commit service account keys or passwords.
-

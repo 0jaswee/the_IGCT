@@ -1,14 +1,14 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  deleteUser, signOut, onAuthStateChanged
+  signOut, onAuthStateChanged
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import {
   getFirestore, where, deleteField, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc,
   deleteDoc, query, orderBy, limit, onSnapshot, runTransaction, serverTimestamp,
   increment, writeBatch
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { setupDrawingTools } from './drawing.js?v=13';
+import { setupDrawingTools } from './drawing.js?v=14';
 import { firebaseConfig } from './firebase-config.js';
 
 const firebaseApp = initializeApp(firebaseConfig);
@@ -131,6 +131,34 @@ async function makeAvatar(file) {
   }
 }
 
+async function joinByInvite(uid, username, nickname, parsed) {
+  teamScope = parsed.teamId;
+  const proof = await digestText(parsed.raw);
+  const invite = teamDoc('invites', proof);
+  return runTransaction(db, async tx => {
+    const route = await tx.get(teamLink(uid));
+    if (route.exists() && route.data().teamId !== parsed.teamId) throw new Error('ALREADY_ON_TEAM');
+    const [member, ticket] = await Promise.all([tx.get(memberRef(uid)), tx.get(invite)]);
+    if (member.exists()) {
+      if (member.data().status !== 'active') throw new Error('MEMBERSHIP_REMOVED');
+      return false;
+    }
+    if (ticket.data()?.active !== true) throw new Error('BAD_INVITE');
+    const first = Boolean(parsed.teamId) && ticket.data().firstAdmin === true;
+    const createdAt = serverTimestamp();
+    tx.set(memberRef(uid), { uid, role: first ? 'admin' : 'member', status: 'active',
+      chatMuted: false, uploadsDisabled: false, inviteProof: proof, createdAt });
+    tx.set(profileRef(uid), { uid, username, nickname, avatar: '⭐', createdAt });
+    if (parsed.teamId && !route.exists()) tx.set(teamLink(uid), { teamId: parsed.teamId });
+    if (first) {
+      tx.update(doc(db, 'teams', parsed.teamId), { status: 'active', updatedAt: createdAt });
+      tx.update(settingsRef(), { adminUid: uid });
+      tx.update(invite, { firstAdmin: false });
+    }
+    return first;
+  });
+}
+
 byId('join-form')?.addEventListener('submit', async event => {
   event.preventDefault();
   writeFormError('join-error', '');
@@ -139,16 +167,10 @@ byId('join-form')?.addEventListener('submit', async event => {
   const pin = byId('pin').value;
   const pinAgain = byId('pin-again').value;
   const invite = (byId('invite-code')?.value || '').trim();
-  if (invite) {
-    try { splitInvite(invite); }
-    catch { return writeFormError('join-error', 'Check your invite code or scan the team QR again.'); }
-  }
-  const joinPassword = byId('join-password').value.trim();
-  const teamName = byId('team-name').value.trim().replace(/\s+/gu, ' ');
-  if (!invite && joinPassword && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'’.!-]{1,39}$/u.test(teamName)) {
-    return writeFormError('join-error', 'Enter a team name with 2 to 40 characters.');
-  }
-  if (!invite && !joinPassword) return writeFormError('join-error', 'Enter your team invite code, or open Creating a new team? to use the creation password.');
+  if (!invite) return writeFormError('join-error', 'Enter your team invite code or scan the QR your admin shared.');
+  let parsed;
+  try { parsed = splitInvite(invite); }
+  catch { return writeFormError('join-error', 'Check your invite code or scan the team QR again.'); }
   if (nickname.length < 2) return writeFormError('join-error', 'Choose a nickname with at least two characters.');
   if (!validUsername(username)) return writeFormError('join-error', 'Use 3–16 letters, numbers, or underscores in your username.');
   if (!/^\d{4}$/.test(pin)) return writeFormError('join-error', 'Your PIN needs to be exactly four numbers.');
@@ -158,12 +180,10 @@ byId('join-form')?.addEventListener('submit', async event => {
   button.disabled = true;
   button.textContent = 'Setting up your team buddy…';
   let credential;
-  let created = false;
   try {
     const accountPassword = await pinPassword(username, pin);
     try {
       credential = await createUserWithEmailAndPassword(auth, pseudoEmail(username), accountPassword);
-      created = true;
     } catch (error) {
       if (error.code !== 'auth/email-already-in-use') throw error;
       try {
@@ -173,26 +193,22 @@ byId('join-form')?.addEventListener('submit', async event => {
         throw signInError;
       }
     }
-    const result = invite
-      ? await callClubFunction('joinClubByInvite', { username, nickname, invite })
-      : await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, teamName });
-    if (result.invite) {
-      try { sessionStorage.setItem('igct_invite_' + credential.user.uid, splitInvite(result.invite).raw); }
+    const first = await joinByInvite(credential.user.uid, username, nickname, parsed);
+    if (first) {
+      try { sessionStorage.setItem('igct_invite_' + credential.user.uid, parsed.raw); }
       catch { /* The admin can generate a new invite if local storage is blocked. */ }
     }
     location.assign('club.html');
   } catch (error) {
-    const rejected = ['functions/invalid-argument', 'functions/permission-denied',
-      'functions/failed-precondition', 'functions/resource-exhausted'].includes(error.code);
-    if (created && credential && rejected) {
-      try { await deleteUser(credential.user); } catch { /* A later retry can recover the login. */ }
-    }
     if (credential && auth.currentUser?.uid === credential.user.uid) {
       try { await signOut(auth); } catch { /* The member rules still protect the club. */ }
     }
-    const message = rejected ? error.message
-      : String(error.code).startsWith('functions/') ? clubFunctionError(error, invite ? 'Joining by invite' : 'Team creation')
-      : authFriendlyError(error);
+    const errors = { BAD_INVITE: 'Ask your admin for a fresh invite code.',
+      ALREADY_ON_TEAM: 'This username already belongs to another team.',
+      MEMBERSHIP_REMOVED: 'Ask your admin to restore your membership.' };
+    const message = errors[error.message] || (error.code === 'permission-denied'
+      ? 'We could not accept this invite. Ask your admin to check the code and Firebase rules.'
+      : authFriendlyError(error));
     writeFormError('join-error', message);
   } finally {
     button.disabled = false;

@@ -2,6 +2,27 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    function superAdmin() { return signedIn() && request.auth.token.get('superAdmin', false) == true; }
+    function validTeamName(name) { return name is string && name.size() >= 2 && name.size() <= 40; }
+    function validTeamStatus(status) { return status in ['pending', 'active', 'deleted']; }
+    function validAdminMemberChange() {
+      let next = request.resource.data;
+      return next.diff(resource.data).affectedKeys().hasOnly(['role', 'status', 'chatMuted', 'uploadsDisabled'])
+        && next.role in ['admin', 'member'] && next.status in ['active', 'removed']
+        && next.chatMuted is bool && next.uploadsDisabled is bool;
+    }
+    function validNicknameChange() {
+      let next = request.resource.data;
+      return next.diff(resource.data).affectedKeys().hasOnly(['nickname'])
+        && next.nickname is string && next.nickname.size() >= 2 && next.nickname.size() <= 20;
+    }
+    function validInvite(hash) {
+      let next = request.resource.data;
+      return hash.matches('[a-f0-9]{64}')
+        && next.keys().hasOnly(['active', 'createdBy', 'createdAt', 'firstAdmin'])
+        && next.active == true && next.createdBy == request.auth.uid && next.createdAt == request.time
+        && next.get('firstAdmin', false) is bool;
+    }
     function memberPath(uid) { return /databases/$(database)/documents/members/$(uid); }
     function settingsPath() { return /databases/$(database)/documents/system/club; }
     function groupInfoPath() { return /databases/$(database)/documents/system/groupInfo; }
@@ -22,6 +43,8 @@ service cloud.firestore {
     }
 
     match /system/club {
+      allow get: if superAdmin();
+      allow update: if superAdmin() && validClubUpdate();
       allow get: if isAdmin() || activeMember();
       allow list: if false;
       allow create: if false;
@@ -31,6 +54,7 @@ service cloud.firestore {
     }
 
     match /system/groupInfo {
+      allow create, update: if superAdmin() && validGroupInfo();
       allow get: if teamOpen('legacy') && signedIn();
       allow list: if false;
       allow create: if false;
@@ -40,6 +64,8 @@ service cloud.firestore {
     }
 
     match /members/{uid} {
+      allow get, list: if superAdmin();
+      allow update: if superAdmin() && validAdminMemberChange();
       allow get: if teamOpen('legacy') && signedIn() && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create: if teamOpen('legacy') && signedIn() && request.auth.uid == uid
@@ -65,6 +91,8 @@ service cloud.firestore {
     }
 
     match /profiles/{uid} {
+      allow get: if superAdmin();
+      allow update: if superAdmin() && validNicknameChange();
       allow get, list: if activeMember();
       allow create: if teamOpen('legacy') && signedIn() && request.auth.uid == uid
         && !existsAfter(teamLinkPath(uid))
@@ -79,6 +107,8 @@ service cloud.firestore {
     }
 
     match /invites/{hash} {
+      allow create: if superAdmin() && validInvite(hash) && !request.resource.data.get('firstAdmin', false);
+      allow update: if superAdmin() && revokeInvite();
       allow get: if teamOpen('legacy') && signedIn();
       allow list: if false;
       allow create: if signedIn() && request.resource.data.active == true
@@ -221,8 +251,34 @@ service cloud.firestore {
       }
     }
     function teamLinkPath(uid) { return /databases/$(database)/documents/userTeams/$(uid); }
+    function teamPath(id) { return /databases/$(database)/documents/teams/$(id); }
+    function teamStatus(id) { return get(teamPath(id)).data.status; }
+    function firstMemberAfter(id) {
+      let path = linkedMembership(id, request.auth.uid);
+      return teamStatus(id) == 'pending' && !exists(path)
+        && getAfter(path).data.role == 'admin' && getAfter(path).data.status == 'active'
+        && getAfter(teamLinkPath(request.auth.uid)).data.teamId == id;
+    }
+    function validClubUpdate() {
+      let next = request.resource.data;
+      let fields = next.diff(resource.data).affectedKeys();
+      return fields.hasOnly(['inviteHash', 'groupName'])
+        && (!fields.hasAny(['groupName']) || validTeamName(next.groupName))
+        && (!fields.hasAny(['inviteHash']) || next.inviteHash.matches('[a-f0-9]{64}'));
+    }
+    function validGroupInfo() {
+      return validTeamName(request.resource.data.groupName)
+        && (resource == null
+          ? request.resource.data.keys().hasOnly(['groupName', 'createdAt'])
+            && request.resource.data.get('createdAt', request.time) == request.time
+          : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupName']));
+    }
+    function revokeInvite() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && request.resource.data.active == false;
+    }
     function teamOpen(id) {
-      let path = /databases/$(database)/documents/teams/$(id);
+      let path = teamPath(id);
       return exists(path) ? get(path).data.status == 'active' : id == 'legacy';
     }
     function linkedMembership(id, uid) {
@@ -234,17 +290,45 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['teamId'])
         && request.resource.data.teamId is string
         && request.resource.data.teamId.matches('[A-Za-z0-9]{20}')
-        && teamOpen(request.resource.data.teamId)
+        && getAfter(teamPath(request.resource.data.teamId)).data.status == 'active'
         && !exists(memberPath(uid))
         && getAfter(linkedMembership(request.resource.data.teamId, uid)).data.status == 'active'
-        && getAfter(linkedMembership(request.resource.data.teamId, uid)).data.role == 'member';
+        && (getAfter(linkedMembership(request.resource.data.teamId, uid)).data.role == 'member'
+          || firstMemberAfter(request.resource.data.teamId));
+    }
+    match /superAdminAudit/{id} {
+      allow create: if superAdmin() && request.resource.data.keys().hasOnly(['actor', 'teamId', 'action', 'time'])
+        && request.resource.data.actor == request.auth.uid && request.resource.data.time == request.time
+        && request.resource.data.teamId.matches('legacy|[A-Za-z0-9]{20}')
+        && request.resource.data.action in ['createTeam', 'renameTeam', 'deleteTeam', 'restoreTeam', 'rotateInvite', 'updateMember'];
     }
     match /teams/{teamId} {
-      allow read, write: if false;
+      allow get, list: if superAdmin();
+      allow create: if superAdmin() && validTeamName(request.resource.data.groupName)
+        && ((teamId.matches('[A-Za-z0-9]{20}') && request.resource.data.keys().hasOnly(['groupName', 'status', 'createdAt', 'creatorUid'])
+          && request.resource.data.status == 'pending' && request.resource.data.creatorUid == request.auth.uid
+          && request.resource.data.createdAt == request.time)
+        || (teamId == 'legacy' && request.resource.data.keys().hasOnly(['groupName', 'status', 'updatedAt'])
+          && request.resource.data.status in ['active', 'deleted'] && request.resource.data.updatedAt == request.time));
+      allow update: if superAdmin() && validTeamName(request.resource.data.groupName)
+        && validTeamStatus(request.resource.data.status) && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupName', 'status', 'updatedAt']);
+      allow update: if signedIn() && firstMemberAfter(teamId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.status == 'active' && request.resource.data.updatedAt == request.time;
       function scoped_signedIn() { return request.auth != null; }
       function scoped_memberPath(uid) { return /databases/$(database)/documents/teams/$(teamId)/members/$(uid); }
       function scoped_settingsPath() { return /databases/$(database)/documents/teams/$(teamId)/system/club; }
       function scoped_groupInfoPath() { return /databases/$(database)/documents/teams/$(teamId)/system/groupInfo; }
+      function scoped_invitePath(hash) { return /databases/$(database)/documents/teams/$(teamId)/invites/$(hash); }
+      function scoped_joinRole(role, proof, uid) {
+        return (teamOpen(teamId) && role == 'member')
+          || (teamStatus(teamId) == 'pending' && role == 'admin'
+            && get(scoped_invitePath(proof)).data.get('firstAdmin', false) == true
+            && getAfter(scoped_invitePath(proof)).data.firstAdmin == false
+            && getAfter(teamPath(teamId)).data.status == 'active'
+            && getAfter(scoped_settingsPath()).data.adminUid == uid);
+      }
       function scoped_myMember() { return get(scoped_memberPath(request.auth.uid)).data; }
       function scoped_activeMember() {
         return teamOpen(teamId) && scoped_signedIn() && exists(scoped_memberPath(request.auth.uid)) && scoped_myMember().status == 'active';
@@ -261,6 +345,14 @@ service cloud.firestore {
             && data.avatarPhoto.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+')));
       }
       match /system/club {
+        allow get: if superAdmin();
+        allow create: if superAdmin() && request.resource.data.keys().hasOnly(['groupName', 'inviteHash', 'createdAt'])
+          && validTeamName(request.resource.data.groupName) && request.resource.data.inviteHash.matches('[a-f0-9]{64}')
+          && request.resource.data.createdAt == request.time && getAfter(teamPath(teamId)).data.status == 'pending';
+        allow update: if superAdmin() && validClubUpdate();
+        allow update: if signedIn() && firstMemberAfter(teamId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['adminUid'])
+          && request.resource.data.adminUid == request.auth.uid;
         allow get: if scoped_isAdmin() || scoped_activeMember();
         allow list: if false;
         allow create: if false;
@@ -269,6 +361,7 @@ service cloud.firestore {
         allow delete: if false;
       }
       match /system/groupInfo {
+        allow create, update: if superAdmin() && validGroupInfo();
         allow get: if teamOpen(teamId) && scoped_signedIn();
         allow list: if false;
         allow create: if false;
@@ -277,17 +370,21 @@ service cloud.firestore {
         allow delete: if false;
       }
       match /members/{uid} {
+        allow get, list: if superAdmin();
+        allow update: if superAdmin() && validAdminMemberChange();
+        allow get: if signedIn() && request.auth.uid == uid && teamStatus(teamId) == 'pending';
         allow get: if teamOpen(teamId) && scoped_signedIn() && (request.auth.uid == uid || scoped_isAdmin());
         allow list: if scoped_isAdmin();
-        allow create: if teamOpen(teamId) && scoped_signedIn() && request.auth.uid == uid
+        allow create: if scoped_signedIn() && request.auth.uid == uid && !exists(memberPath(uid))
           && getAfter(teamLinkPath(uid)).data.teamId == teamId
           && request.resource.data.keys().hasOnly(['uid', 'role', 'status', 'chatMuted', 'uploadsDisabled', 'createdAt', 'inviteProof'])
           && request.resource.data.uid == uid
-          && request.resource.data.role == 'member' && request.resource.data.status == 'active'
+          && request.resource.data.status == 'active'
           && request.resource.data.chatMuted == false && request.resource.data.uploadsDisabled == false
           && request.resource.data.createdAt == request.time
           && request.resource.data.inviteProof is string
           && request.resource.data.inviteProof.matches('[a-f0-9]{64}')
+          && scoped_joinRole(request.resource.data.role, request.resource.data.inviteProof, uid)
           && exists(scoped_settingsPath())
           && get(scoped_settingsPath()).data.inviteHash == request.resource.data.inviteProof
           && get(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteProof)).data.active == true
@@ -301,8 +398,10 @@ service cloud.firestore {
         allow delete: if scoped_isAdmin() && uid != request.auth.uid;
       }
       match /profiles/{uid} {
+        allow get: if superAdmin();
+        allow update: if superAdmin() && validNicknameChange();
         allow get, list: if scoped_activeMember();
-        allow create: if teamOpen(teamId) && scoped_signedIn() && request.auth.uid == uid
+        allow create: if getAfter(teamPath(teamId)).data.status == 'active' && scoped_signedIn() && request.auth.uid == uid
           && getAfter(teamLinkPath(uid)).data.teamId == teamId
           && scoped_validProfile(request.resource.data)
           && request.auth.token.email == request.resource.data.username + '@members.igct.invalid'
@@ -314,10 +413,18 @@ service cloud.firestore {
         allow delete: if scoped_isAdmin() && uid != request.auth.uid;
       }
       match /invites/{hash} {
+        allow get: if superAdmin() || (signedIn() && teamStatus(teamId) == 'pending');
+        allow create: if superAdmin() && validInvite(hash);
+        allow update: if superAdmin() && revokeInvite();
+        allow update: if signedIn() && firstMemberAfter(teamId)
+          && getAfter(linkedMembership(teamId, request.auth.uid)).data.inviteProof == hash
+          && resource.data.firstAdmin == true && request.resource.data.firstAdmin == false
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['firstAdmin']);
         allow get: if teamOpen(teamId) && scoped_signedIn();
         allow list: if false;
         allow create: if scoped_signedIn() && request.resource.data.active == true
           && request.resource.data.createdBy == request.auth.uid
+          && !request.resource.data.get('firstAdmin', false)
           && scoped_isAdmin();
         allow update: if scoped_isAdmin()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']);
