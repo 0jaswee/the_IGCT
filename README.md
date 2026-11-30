@@ -121,3 +121,27 @@ Daily Puzzle now rotates through number patterns, reverse operations, ordering, 
 5. Upload the web files to the GitHub Pages publishing folder. The home and login footer should show Build 9. With a signed-in team admin, use Allow PIN reset on another active member. Test creating a team only in a fresh project or test database to avoid touching existing membership.
 
 These changes do not require new Firestore rules for the name field or puzzle. The archive includes the existing matching rules for fresh deployments.
+
+## Build 10: Super Admin and separate teams
+
+Open admin.html to manage all teams. Each newly created team has its own members, chat, votes, drawings, and scores. Existing IGCT data stays in the Legacy team, and existing invite codes still work for that team. A username belongs to one team. To create another team, use another member username. Each team still requires the Firebase creation secret.
+
+Delete team disables member access and new joins immediately. Restore team makes it available again. Team records and drawings remain stored. The dashboard can rename teams, replace invites, change member roles, restore or pause membership, and repair chat or art permissions. Changes are recorded in superAdminAudit. The weekly art workflow processes active teams separately.
+
+### Activate the super-admin account
+
+1. In Firebase Authentication, add an Email/Password user with the email ojaswee@superadmin.igct.invalid. Enter your chosen initial password there. The archive does not contain a password.
+2. With project-owner Application Default Credentials configured, run npm --prefix functions install and then node functions/grant-super-admin.mjs. This grants the server-side superAdmin claim to that one account.
+3. Confirm Cloud Functions is available on Blaze. Set IGCT_JOIN_PASSWORD with firebase functions:secrets:set IGCT_JOIN_PASSWORD --project igct-game-changers-club. Deploy from this folder:
+   
+   firebase deploy --project igct-game-changers-club --only functions,firestore:rules
+
+4. Upload the website files and open admin.html. Sign in as ojaswee. Use Change password to set a private password of at least 12 characters.
+
+### If team creation fails
+
+Check registerClubMember in Firebase Functions and read its logs. Confirm it is deployed in asia-south1, the configured creation secret is attached, and its runtime identity can read and write Firestore. PIN reset also requires Firebase Authentication Admin access for its runtime identity. For recent creation errors, use:
+
+   firebase functions:log --project igct-game-changers-club --only registerClubMember
+
+Deploy the new web files and Firestore rules together. They contain the scope lookup used for each team. Do not commit service account keys or passwords.

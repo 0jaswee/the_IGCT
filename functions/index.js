@@ -47,40 +47,39 @@ export const registerClubMember = onCall({ ...options, secrets: [joinPassword] }
     throw new HttpsError('permission-denied', 'The join password did not match.');
   }
 
-  const member = db.doc(`members/${uid}`);
-  const club = db.doc('system/club');
-  const info = db.doc('system/groupInfo');
+  if (invite) throw new HttpsError('invalid-argument', 'Use the invite signup form to join a team.');
+  const team = db.collection('teams').doc();
+  const route = db.doc(`userTeams/${uid}`);
   const generated = randomBytes(24).toString('base64url');
   const generatedHash = hash(generated);
   return db.runTransaction(async tx => {
-    const [existing, group, infoDoc] = await Promise.all([tx.get(member), tx.get(club), tx.get(info)]);
-    if (existing.exists) {
-      if (existing.data().status !== 'active') throw new HttpsError('permission-denied', 'This account is unavailable.');
-      return { joined: true };
+    const [existingRoute, legacyMember] = await Promise.all([tx.get(route), tx.get(db.doc(`members/${uid}`))]);
+    if (existingRoute.exists || legacyMember.exists) {
+      throw new HttpsError('failed-precondition', 'This account already belongs to a team. Use a new username to create another team.');
     }
     const createdAt = FieldValue.serverTimestamp();
-    const memberData = { uid, status: 'active', chatMuted: false, uploadsDisabled: false, createdAt };
-    const profile = db.doc(`profiles/${uid}`);
-    if (group.exists || infoDoc.exists) {
-      if (!invite) throw new HttpsError('failed-precondition', 'This team already exists. Ask the admin for an invite code.');
-      const inviteHash = hash(invite);
-      const inviteDoc = await tx.get(db.doc(`invites/${inviteHash}`));
-      if (!inviteDoc.data()?.active || group.data()?.inviteHash !== inviteHash) {
-        throw new HttpsError('failed-precondition', 'That invite code expired or is incorrect.');
-      }
-      tx.create(member, { ...memberData, role: 'member', inviteProof: inviteHash });
-      tx.create(profile, { uid, username, nickname, avatar: '🦊', createdAt });
-      return { joined: true };
-    }
-    if (invite) throw new HttpsError('failed-precondition', 'A team has not been created yet.');
-    tx.create(club, { groupName, adminUid: uid, inviteHash: generatedHash, createdAt });
-    tx.create(info, { groupName, createdAt });
-    tx.create(member, { ...memberData, role: 'admin' });
-    tx.create(profile, { uid, username, nickname, avatar: '🦊', createdAt });
-    tx.create(db.doc(`invites/${generatedHash}`), { active: true, createdBy: uid, createdAt });
-    return { joined: true, invite: generated };
+    tx.create(team, { groupName, status: 'active', createdAt, creatorUid: uid });
+    tx.create(route, { teamId: team.id });
+    tx.create(team.collection('system').doc('club'), { groupName, adminUid: uid, inviteHash: generatedHash, createdAt });
+    tx.create(team.collection('system').doc('groupInfo'), { groupName, createdAt });
+    tx.create(team.collection('members').doc(uid), {
+      uid, role: 'admin', status: 'active', chatMuted: false, uploadsDisabled: false, createdAt
+    });
+    tx.create(team.collection('profiles').doc(uid), { uid, username, nickname, avatar: '🦊', createdAt });
+    tx.create(team.collection('invites').doc(generatedHash), { active: true, createdBy: uid, createdAt });
+    return { joined: true, invite: team.id + '.' + generated };
   });
 });
+
+async function resetTeam(tx, uid, expectedTeam) {
+  const route = await tx.get(db.doc(`userTeams/${uid}`));
+  const teamId = route.data()?.teamId || 'legacy';
+  if (expectedTeam && expectedTeam !== teamId) throw rejected();
+  const team = await tx.get(db.doc(`teams/${teamId}`));
+  if (team.exists ? team.data().status !== 'active' : teamId !== 'legacy') throw rejected();
+  return teamId;
+}
+const teamPath = teamId => teamId === 'legacy' ? '' : `teams/${teamId}/`;
 
 export const allowPinReset = onCall(options, async request => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in first.');
@@ -90,10 +89,12 @@ export const allowPinReset = onCall(options, async request => {
   }
   const code = randomBytes(16).toString('hex').toUpperCase();
   await db.runTransaction(async tx => {
+    const teamId = await resetTeam(tx, request.auth.uid);
+    const scope = teamPath(teamId);
     const [admin, member, profile] = await Promise.all([
-      tx.get(db.doc(`members/${request.auth.uid}`)),
-      tx.get(db.doc(`members/${uid}`)),
-      tx.get(db.doc(`profiles/${uid}`))
+      tx.get(db.doc(`${scope}members/${request.auth.uid}`)),
+      tx.get(db.doc(`${scope}members/${uid}`)),
+      tx.get(db.doc(`${scope}profiles/${uid}`))
     ]);
     if (admin.data()?.status !== 'active' || admin.data()?.role !== 'admin') {
       throw new HttpsError('permission-denied', 'Only a team admin can allow a reset.');
@@ -106,7 +107,7 @@ export const allowPinReset = onCall(options, async request => {
     const previous = (await tx.get(reset)).data();
     const now = Date.now();
     if ((previous?.busyUntil || 0) > now) throw new HttpsError('aborted', 'A PIN reset is already in progress. Try again in a minute.');
-    tx.set(reset, { uid, approvedBy: request.auth.uid, digest: hash(code), expires: now + 15 * 60 * 1000 });
+    tx.set(reset, { uid, teamId, approvedBy: request.auth.uid, digest: hash(code), expires: now + 15 * 60 * 1000 });
   });
   return { code: code.match(/.{1,4}/g).join('-') };
 });
@@ -124,10 +125,11 @@ function validCode(record, code) {
 async function readApproval(tx, reset, username, code) {
   const record = (await tx.get(reset)).data();
   if (!validCode(record, code)) throw rejected();
+  const scope = teamPath(await resetTeam(tx, record.approvedBy, record.teamId || 'legacy'));
   const [member, approver, profile] = await Promise.all([
-    tx.get(db.doc(`members/${record.uid}`)),
-    tx.get(db.doc(`members/${record.approvedBy}`)),
-    tx.get(db.doc(`profiles/${record.uid}`))
+    tx.get(db.doc(`${scope}members/${record.uid}`)),
+    tx.get(db.doc(`${scope}members/${record.approvedBy}`)),
+    tx.get(db.doc(`${scope}profiles/${record.uid}`))
   ]);
   if (member.data()?.status !== 'active' || approver.data()?.status !== 'active' ||
       approver.data()?.role !== 'admin' || profile.data()?.username !== username) throw rejected();
@@ -165,3 +167,5 @@ export const finishPinReset = onCall(options, async request => {
   }
   return { changed: true };
 });
+
+export { manageSuperAdmin } from './super-admin.js';

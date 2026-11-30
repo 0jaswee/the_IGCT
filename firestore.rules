@@ -7,7 +7,7 @@ service cloud.firestore {
     function groupInfoPath() { return /databases/$(database)/documents/system/groupInfo; }
     function myMember() { return get(memberPath(request.auth.uid)).data; }
     function activeMember() {
-      return signedIn() && exists(memberPath(request.auth.uid)) && myMember().status == 'active';
+      return teamOpen('legacy') && signedIn() && exists(memberPath(request.auth.uid)) && myMember().status == 'active';
     }
     function isAdmin() { return activeMember() && myMember().role == 'admin'; }
     function validProfile(data) {
@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     match /system/groupInfo {
-      allow get: if signedIn();
+      allow get: if teamOpen('legacy') && signedIn();
       allow list: if false;
       allow create: if false;
       allow update: if isAdmin()
@@ -40,9 +40,10 @@ service cloud.firestore {
     }
 
     match /members/{uid} {
-      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow get: if teamOpen('legacy') && signedIn() && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
-      allow create: if signedIn() && request.auth.uid == uid
+      allow create: if teamOpen('legacy') && signedIn() && request.auth.uid == uid
+        && !existsAfter(teamLinkPath(uid))
         && request.resource.data.keys().hasOnly(['uid', 'role', 'status', 'chatMuted', 'uploadsDisabled', 'createdAt', 'inviteProof'])
         && request.resource.data.uid == uid
         && request.resource.data.role == 'member' && request.resource.data.status == 'active'
@@ -65,7 +66,8 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get, list: if activeMember();
-      allow create: if signedIn() && request.auth.uid == uid
+      allow create: if teamOpen('legacy') && signedIn() && request.auth.uid == uid
+        && !existsAfter(teamLinkPath(uid))
         && validProfile(request.resource.data)
         && request.auth.token.email == request.resource.data.username + '@members.igct.invalid'
         && request.resource.data.createdAt == request.time
@@ -77,7 +79,7 @@ service cloud.firestore {
     }
 
     match /invites/{hash} {
-      allow get: if signedIn();
+      allow get: if teamOpen('legacy') && signedIn();
       allow list: if false;
       allow create: if signedIn() && request.resource.data.active == true
         && request.resource.data.createdBy == request.auth.uid
@@ -218,10 +220,232 @@ service cloud.firestore {
           && request.resource.data.option is int && request.resource.data.option in [0, 1];
       }
     }
+    function teamLinkPath(uid) { return /databases/$(database)/documents/userTeams/$(uid); }
+    function teamOpen(id) {
+      let path = /databases/$(database)/documents/teams/$(id);
+      return exists(path) ? get(path).data.status == 'active' : id == 'legacy';
+    }
+    function linkedMembership(id, uid) {
+      return /databases/$(database)/documents/teams/$(id)/members/$(uid);
+    }
+    match /userTeams/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['teamId'])
+        && request.resource.data.teamId is string
+        && request.resource.data.teamId.matches('[A-Za-z0-9]{20}')
+        && teamOpen(request.resource.data.teamId)
+        && !exists(memberPath(uid))
+        && getAfter(linkedMembership(request.resource.data.teamId, uid)).data.status == 'active'
+        && getAfter(linkedMembership(request.resource.data.teamId, uid)).data.role == 'member';
+    }
+    match /teams/{teamId} {
+      allow read, write: if false;
+      function scoped_signedIn() { return request.auth != null; }
+      function scoped_memberPath(uid) { return /databases/$(database)/documents/teams/$(teamId)/members/$(uid); }
+      function scoped_settingsPath() { return /databases/$(database)/documents/teams/$(teamId)/system/club; }
+      function scoped_groupInfoPath() { return /databases/$(database)/documents/teams/$(teamId)/system/groupInfo; }
+      function scoped_myMember() { return get(scoped_memberPath(request.auth.uid)).data; }
+      function scoped_activeMember() {
+        return teamOpen(teamId) && scoped_signedIn() && exists(scoped_memberPath(request.auth.uid)) && scoped_myMember().status == 'active';
+      }
+      function scoped_isAdmin() { return scoped_activeMember() && scoped_myMember().role == 'admin'; }
+      function scoped_validProfile(data) {
+        return data.keys().hasOnly(['uid', 'username', 'nickname', 'avatar', 'avatarPhoto', 'createdAt'])
+          && data.uid == request.auth.uid
+          && data.username is string && data.username.size() >= 3 && data.username.size() <= 16
+          && data.nickname is string && data.nickname.size() >= 2 && data.nickname.size() <= 20
+          && data.avatar is string && data.avatar.size() <= 8
+          && (!('avatarPhoto' in data) || (data.avatarPhoto is string
+            && data.avatarPhoto.size() <= 20000
+            && data.avatarPhoto.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+')));
+      }
+      match /system/club {
+        allow get: if scoped_isAdmin() || scoped_activeMember();
+        allow list: if false;
+        allow create: if false;
+        allow update: if scoped_isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteHash', 'groupName']);
+        allow delete: if false;
+      }
+      match /system/groupInfo {
+        allow get: if teamOpen(teamId) && scoped_signedIn();
+        allow list: if false;
+        allow create: if false;
+        allow update: if scoped_isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupName']);
+        allow delete: if false;
+      }
+      match /members/{uid} {
+        allow get: if teamOpen(teamId) && scoped_signedIn() && (request.auth.uid == uid || scoped_isAdmin());
+        allow list: if scoped_isAdmin();
+        allow create: if teamOpen(teamId) && scoped_signedIn() && request.auth.uid == uid
+          && getAfter(teamLinkPath(uid)).data.teamId == teamId
+          && request.resource.data.keys().hasOnly(['uid', 'role', 'status', 'chatMuted', 'uploadsDisabled', 'createdAt', 'inviteProof'])
+          && request.resource.data.uid == uid
+          && request.resource.data.role == 'member' && request.resource.data.status == 'active'
+          && request.resource.data.chatMuted == false && request.resource.data.uploadsDisabled == false
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.inviteProof is string
+          && request.resource.data.inviteProof.matches('[a-f0-9]{64}')
+          && exists(scoped_settingsPath())
+          && get(scoped_settingsPath()).data.inviteHash == request.resource.data.inviteProof
+          && get(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteProof)).data.active == true
+          && existsAfter(/databases/$(database)/documents/teams/$(teamId)/profiles/$(uid));
+        allow update: if scoped_isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'status', 'chatMuted', 'uploadsDisabled'])
+          && request.resource.data.role in ['admin', 'member']
+          && request.resource.data.status in ['active', 'removed']
+          && request.resource.data.chatMuted is bool
+          && request.resource.data.uploadsDisabled is bool;
+        allow delete: if scoped_isAdmin() && uid != request.auth.uid;
+      }
+      match /profiles/{uid} {
+        allow get, list: if scoped_activeMember();
+        allow create: if teamOpen(teamId) && scoped_signedIn() && request.auth.uid == uid
+          && getAfter(teamLinkPath(uid)).data.teamId == teamId
+          && scoped_validProfile(request.resource.data)
+          && request.auth.token.email == request.resource.data.username + '@members.igct.invalid'
+          && request.resource.data.createdAt == request.time
+          && getAfter(scoped_memberPath(uid)).data.status == 'active';
+        allow update: if scoped_activeMember() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'avatar', 'avatarPhoto'])
+          && scoped_validProfile(request.resource.data);
+        allow delete: if scoped_isAdmin() && uid != request.auth.uid;
+      }
+      match /invites/{hash} {
+        allow get: if teamOpen(teamId) && scoped_signedIn();
+        allow list: if false;
+        allow create: if scoped_signedIn() && request.resource.data.active == true
+          && request.resource.data.createdBy == request.auth.uid
+          && scoped_isAdmin();
+        allow update: if scoped_isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']);
+        allow delete: if scoped_isAdmin();
+      }
+      match /chat/{messageId} {
+        allow read: if scoped_activeMember();
+        allow create: if scoped_activeMember() && scoped_myMember().chatMuted == false
+          && request.resource.data.keys().hasOnly(['uid', 'nickname', 'avatar', 'text', 'createdAt', 'admin'])
+          && request.resource.data.uid == request.auth.uid
+          && (!('admin' in request.resource.data) || request.resource.data.admin == scoped_isAdmin())
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 350;
+        allow update, delete: if scoped_isAdmin();
+      }
+      function scoped_twoDigits(value) {
+        return (value < 10 ? '0' : '') + string(value);
+      }
+      function scoped_starDay() {
+        let india = request.time + duration.value(19800, 's');
+        return string(india.year()) + '-' + scoped_twoDigits(india.month()) + '-' + scoped_twoDigits(india.day());
+      }
+      function scoped_rewardTotal(claims) {
+        return (claims.get('trivia', false) == true ? 5 : 0)
+          + (claims.get('kindness', false) == true ? 3 : 0)
+          + (claims.get('math', false) == true ? 4 : 0)
+          + (claims.get('choice', false) == true ? 2 : 0)
+          + (claims.get('puzzle', false) == true ? 3 : 0);
+      }
+      function scoped_validReward(uid, prior) {
+        let next = request.resource.data;
+        let claims = next.daily;
+        let old = prior.get('day', '') == scoped_starDay() ? prior.get('daily', {}) : {};
+        let delta = claims.diff(old);
+        return next.keys().hasOnly(['uid', 'points', 'updatedAt', 'day', 'daily'])
+          && next.uid == uid && next.day == scoped_starDay() && next.updatedAt == request.time
+          && next.points is int && claims is map
+          && claims.keys().hasOnly(['trivia', 'kindness', 'math', 'choice', 'puzzle'])
+          && claims.get('trivia', true) == true && claims.get('kindness', true) == true
+          && claims.get('math', true) == true && claims.get('choice', true) == true
+          && claims.get('puzzle', true) == true
+          && delta.addedKeys().size() == 1
+          && delta.changedKeys().size() == 0 && delta.removedKeys().size() == 0
+          && next.points == prior.get('points', 0) + scoped_rewardTotal(claims) - scoped_rewardTotal(old);
+      }
+      match /scores/{uid} {
+        allow read: if scoped_activeMember();
+        allow create: if scoped_activeMember() && request.auth.uid == uid && scoped_validReward(uid, {});
+        allow update: if scoped_activeMember() && request.auth.uid == uid && scoped_validReward(uid, resource.data);
+        allow delete: if scoped_isAdmin();
+      }
+      // Sunday midnight starts a new round. Keys still use the following Monday.
+      function scoped_elapsed() { return (request.time.toMillis() + 365400000) % 604800000; }
+      function scoped_weekStart() { return request.time.toMillis() + 86400000 - scoped_elapsed(); }
+      function scoped_artPath(id) { return /databases/$(database)/documents/teams/$(teamId)/weeklyArt/$(id); }
+      function scoped_slotPath(uid) { return /databases/$(database)/documents/teams/$(teamId)/artSlots/$(uid); }
+      function scoped_isCurrentArt(data) { return data.week == scoped_weekStart(); }
+      function scoped_legacyArtExists(uid) {
+        let path = scoped_slotPath(uid);
+        return exists(path) && get(path).data.week == scoped_weekStart()
+          && exists(scoped_artPath(get(path).data.art));
+      }
+      function scoped_ballotChange(id, before) {
+        let data = request.resource.data;
+        let diff = data.choices.diff(before);
+        return data.keys().hasOnly(['uid', 'week', 'choices', 'target']) && data.uid == request.auth.uid
+          && data.week == scoped_weekStart() && id == request.auth.uid + '_' + string(data.week)
+          && data.choices is map && data.choices.size() <= 10 && data.target is string
+          && data.target.matches('[A-Za-z0-9_-]{1,140}')
+          && diff.affectedKeys().size() == 1 && diff.affectedKeys().hasOnly([data.target])
+          && (diff.removedKeys().size() == 1 || (
+            diff.addedKeys().size() == 1 && data.choices[data.target] == true
+            && get(scoped_artPath(data.target)).data.week == scoped_weekStart()
+            && get(scoped_artPath(data.target)).data.uid != request.auth.uid
+          ));
+      }
+      match /drawings/{id} {
+        allow read: if scoped_activeMember();
+        allow delete: if scoped_isAdmin();
+      }
+      match /artSlots/{uid} {
+        allow get: if scoped_activeMember() && request.auth.uid == uid;
+      }
+      match /weeklyArt/{id} {
+        allow read: if scoped_activeMember();
+        allow create: if scoped_activeMember() && !scoped_myMember().uploadsDisabled
+          && request.resource.data.keys().hasOnly(['uid', 'nickname', 'strokes', 'week', 'slot'])
+          && request.resource.data.uid == request.auth.uid
+          && scoped_isCurrentArt(request.resource.data)
+          && request.resource.data.slot is int && request.resource.data.slot >= 0 && request.resource.data.slot < 5
+          && id == request.auth.uid + '_' + string(scoped_weekStart()) + '_' + string(request.resource.data.slot)
+          && (request.resource.data.slot != 0 || !scoped_legacyArtExists(request.auth.uid))
+          && request.resource.data.nickname == get(/databases/$(database)/documents/teams/$(teamId)/profiles/$(request.auth.uid)).data.nickname
+          && request.resource.data.strokes is string && request.resource.data.strokes.size() <= 800000;
+        allow delete: if scoped_activeMember() && scoped_isCurrentArt(resource.data)
+          && (scoped_isAdmin() || resource.data.uid == request.auth.uid);
+      }
+      match /artVotes/{uid} {
+        allow read: if scoped_activeMember();
+      }
+      match /weeklyBallots/{id} {
+        allow get: if scoped_activeMember() && id == request.auth.uid + '_' + string(scoped_weekStart());
+        allow create: if scoped_activeMember() && scoped_ballotChange(id, {});
+        allow update: if scoped_activeMember() && scoped_ballotChange(id, resource.data.choices);
+      }
+      match /artResults/{week} {
+        allow get, list: if scoped_activeMember();
+      }
+      match /teamPolls/{id} {
+        allow read: if scoped_activeMember();
+        allow create: if scoped_isAdmin()
+          && request.resource.data.keys().hasOnly(['question', 'first', 'second', 'createdAt'])
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.question is string && request.resource.data.question.size() > 0
+          && request.resource.data.question.size() <= 100
+          && request.resource.data.first is string && request.resource.data.first.size() > 0
+          && request.resource.data.first.size() <= 40
+          && request.resource.data.second is string && request.resource.data.second.size() > 0
+          && request.resource.data.second.size() <= 40 && request.resource.data.first != request.resource.data.second;
+        match /answers/{uid} {
+          allow read: if scoped_activeMember();
+          allow create, update: if scoped_activeMember() && request.auth.uid == uid
+            && exists(/databases/$(database)/documents/teams/$(teamId)/teamPolls/$(id))
+            && request.resource.data.keys().hasOnly(['option'])
+            && request.resource.data.option is int && request.resource.data.option in [0, 1];
+        }
+      }
+    }
   }
 }
-
-
-
-
-

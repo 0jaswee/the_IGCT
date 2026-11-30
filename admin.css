@@ -1,0 +1,11 @@
+[hidden]{display:none!important}
+.management{max-width:930px;margin:auto;padding:20px}
+.management-header,.management-actions,.management-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.management-header{justify-content:space-between}
+.management-card{background:#fff;border:1px solid #e4d9fa;border-radius:16px;margin:14px 0;padding:18px}
+.management-card h2{margin-top:0}
+.management-card label{display:grid;gap:5px;margin:12px 0;max-width:380px}
+.management-card input{min-height:42px;padding:8px;font:inherit;border:1px solid #9f91c6;border-radius:8px}
+.management-row{justify-content:space-between;border-top:1px solid #eee7fa;padding:10px 0}
+.management-danger{color:#8c2323}
+#new-invite-code{overflow-wrap:anywhere;font-family:monospace}

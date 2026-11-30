@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IGCT Super Admin</title>
+  <link rel="stylesheet" href="styles.css?v=10">
+  <link rel="stylesheet" href="admin.css?v=10">
+  <script type="module" src="admin.js?v=10"></script>
+</head>
+<body>
+  <main class="management">
+    <header class="management-header">
+      <div><a href="index.html">← IGCT home</a><h1>Super Admin</h1></div>
+      <button class="button button-purple" id="admin-signout" hidden>Sign out</button>
+    </header>
+    <p id="admin-notice" role="status"></p>
+    <form id="admin-login" class="management-card">
+      <h2>Sign in</h2>
+      <label>Admin ID <input name="id" autocomplete="username" value="ojaswee" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="button button-purple">Sign in</button>
+    </form>
+    <section id="admin-dashboard" hidden>
+      <details class="management-card">
+        <summary>Change password</summary>
+        <form id="admin-password">
+          <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+          <label>New password <input name="replacement" type="password" autocomplete="new-password" minlength="12" required></label>
+          <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" required></label>
+          <button class="button button-purple">Save password</button>
+        </form>
+      </details>
+      <section class="management-card"><h2>Teams</h2><div id="admin-teams"></div>
+        <button class="button button-light" id="more-teams" hidden>More teams</button>
+      </section>
+      <section class="management-card" id="admin-team-detail" hidden><h2 id="member-heading">Members</h2>
+        <form id="rename-team"><label>Team name <input name="name" maxlength="40" required></label>
+          <button class="button button-purple">Save name</button></form>
+        <div class="management-actions">
+          <button class="button button-light" id="rotate-code">Replace invite code</button>
+          <button class="button button-light management-danger" id="team-status"></button>
+        </div>
+        <p id="new-invite-code" role="status"></p>
+        <div id="admin-members"></div>
+        <button class="button button-light" id="more-members" hidden>More members</button>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

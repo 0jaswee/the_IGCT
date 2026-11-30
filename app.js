@@ -8,7 +8,7 @@ import {
   deleteDoc, query, orderBy, limit, onSnapshot, runTransaction, serverTimestamp,
   increment, writeBatch
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { setupDrawingTools } from './drawing.js?v=9';
+import { setupDrawingTools } from './drawing.js?v=10';
 import { firebaseConfig } from './firebase-config.js';
 
 const firebaseApp = initializeApp(firebaseConfig);
@@ -67,9 +67,23 @@ function authFriendlyError(error) {
   };
   return errors[error?.code] || errors[error?.code?.replace('firestore/','')] || 'Something went wrong. Ask your grown-up for help.';
 }
-function memberRef(uid) { return doc(db, 'members', uid); }
-function profileRef(uid) { return doc(db, 'profiles', uid); }
-function settingsRef() { return doc(db, 'system', 'club'); }
+let teamScope = '';
+const teamDoc = (...path) => teamScope ? doc(db, 'teams', teamScope, ...path) : doc(db, ...path);
+const teamCollection = (...path) => teamScope ? collection(db, 'teams', teamScope, ...path) : collection(db, ...path);
+const teamLink = uid => doc(db, 'userTeams', uid);
+async function loadTeamScope(uid) {
+  teamScope = (await getDoc(teamLink(uid))).data()?.teamId || '';
+}
+function splitInvite(code) {
+  const match = /^(?:([A-Za-z0-9]{20})\.)?([A-Za-z0-9_-]{32})$/.exec(code);
+  if (!match) throw new Error('BAD_INVITE');
+  return { teamId: match[1] || '', raw: match[2] };
+}
+function inviteCode(raw) { return teamScope ? teamScope + '.' + raw : raw; }
+
+function memberRef(uid) { return teamDoc('members', uid); }
+function profileRef(uid) { return teamDoc('profiles', uid); }
+function settingsRef() { return teamDoc('system', 'club'); }
 
 // Preserve the QR invite from the landing page when a kid taps Join.
 const joinLink = byId('join-link');
@@ -151,18 +165,22 @@ byId('join-form')?.addEventListener('submit', async event => {
     const uid = credential.user.uid;
     let result;
     if (invite) {
-      const inviteProof = await digestText(invite);
+      const parsed = splitInvite(invite);
+      teamScope = parsed.teamId;
+      const inviteProof = await digestText(parsed.raw);
       await runTransaction(db, async tx => {
-        const membership = await tx.get(memberRef(uid));
+        const [membership, route] = await Promise.all([tx.get(memberRef(uid)), tx.get(teamLink(uid))]);
+        if (route.exists() && route.data().teamId !== teamScope) throw new Error('ALREADY_ON_TEAM');
         if (membership.exists()) {
           if (membership.data().status !== 'active') throw new Error('MEMBERSHIP_REMOVED');
           return;
         }
-        const ticket = await tx.get(doc(db, 'invites', inviteProof));
+        const ticket = await tx.get(teamDoc('invites', inviteProof));
         if (ticket.data()?.active !== true) throw new Error('BAD_INVITE');
         const createdAt = serverTimestamp();
         tx.set(memberRef(uid), { uid, role: 'member', status: 'active', chatMuted: false,
           uploadsDisabled: false, inviteProof, createdAt });
+        if (teamScope) tx.set(teamLink(uid), { teamId: teamScope });
         tx.set(profileRef(uid), { uid, username, nickname, avatar: '🦊', createdAt });
       });
       result = {};
@@ -170,7 +188,7 @@ byId('join-form')?.addEventListener('submit', async event => {
       result = await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, invite: '', teamName });
     }
     if (result.invite) {
-      try { sessionStorage.setItem('igct_invite_' + credential.user.uid, result.invite); }
+      try { sessionStorage.setItem('igct_invite_' + credential.user.uid, splitInvite(result.invite).raw); }
       catch { /* The admin can generate a new invite if local storage is blocked. */ }
     }
     location.assign('club.html');
@@ -184,6 +202,7 @@ byId('join-form')?.addEventListener('submit', async event => {
       try { await signOut(auth); } catch { /* The member rules still protect the club. */ }
     }
     const message = error.message === 'BAD_INVITE' ? 'That invite code expired or is incorrect. Ask for a fresh code.'
+      : error.message === 'ALREADY_ON_TEAM' ? 'This username already belongs to another team.'
       : error.message === 'MEMBERSHIP_REMOVED' ? 'This account is no longer a team member. Ask your admin for help.'
       : invite && error.code === 'permission-denied' ? 'This invite could not be accepted. Ask your admin for a fresh code or to check the Firebase rules.'
       : rejected ? error.message
@@ -207,6 +226,7 @@ byId('login-form')?.addEventListener('submit', async event => {
   try {
     const password = await pinPassword(username, pin);
     await signInWithEmailAndPassword(auth, pseudoEmail(username), password);
+    await loadTeamScope(auth.currentUser.uid);
     const memberSnap = await getDoc(memberRef(auth.currentUser.uid));
     if (!memberSnap.exists() || memberSnap.data().status !== 'active') {
       await signOut(auth);
@@ -237,7 +257,7 @@ function todayInIndia() {
 }
 
 async function savePoints(activity, points, today) {
-  const score = doc(db, 'scores', me.uid);
+  const score = teamDoc('scores', me.uid);
   const earned = await runTransaction(db, async tx => {
     const current = await tx.get(score);
     const data = current.data();
@@ -358,7 +378,7 @@ function renderGames() {
       });
     }
   }
-  stopDailyScore = onSnapshot(doc(db, 'scores', me.uid), { includeMetadataChanges: true }, snapshot => {
+  stopDailyScore = onSnapshot(teamDoc('scores', me.uid), { includeMetadataChanges: true }, snapshot => {
     if (!gameView.isConnected || snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
     const score = snapshot.data();
     for (const task of tasks) {
@@ -377,8 +397,8 @@ async function loadScores() {
   if (!list) return;
   try {
     const [scores, profiles] = await Promise.all([
-      getDocs(query(collection(db,'scores'),orderBy('points','desc'),limit(10))),
-      getDocs(collection(db,'profiles'))
+      getDocs(query(teamCollection('scores'),orderBy('points','desc'),limit(10))),
+      getDocs(teamCollection('profiles'))
     ]);
     if (!list.isConnected) return;
     const profileMap = Object.fromEntries(profiles.docs.map(s=>[s.id,s.data()]));
@@ -402,20 +422,20 @@ function renderChat() {
   byId('close-chat').onclick = () => selectTab('home');
   byId('open-polls').onclick = togglePolls;
   if(chatStop) chatStop();
-  const messages=query(collection(db,'chat'),orderBy('createdAt','desc'),limit(35));
+  const messages=query(teamCollection('chat'),orderBy('createdAt','desc'),limit(35));
   const listView = byId("chat-list");
   function paintChat() {
     if (!listView.isConnected) return;
     const items = messagesOnScreen;
     byId('chat-list').innerHTML=items.length?items.map(item=>`<article class="chat-message ${item.uid === me.uid ? 'chat-mine' : ''} ${item.admin === true ? 'chat-admin' : ''}"><span class="feed-avatar">${avatarMarkup(pictures.get(item.uid) || item)}</span><div class="chat-message-body"><div><b>${escapeHtml(item.nickname||'Team friend')}</b><small>${item.uid===me.uid?'you':''}</small></div><p>${escapeHtml(item.text)}</p>${me.role==='admin'?`<button class="tiny-admin-action" data-delete-message="${item.id}">Remove message</button>`:''}</div></article>`).join(''):'<p class="empty-chat">No messages yet. Say a kind hello! 👋</p>';
-    qsa('[data-delete-message]').forEach(button=>button.addEventListener('click',async()=>{try{await deleteDoc(doc(db,'chat',button.dataset.deleteMessage));}catch(error){showMessage(authFriendlyError(error),'error');}}));
+    qsa('[data-delete-message]').forEach(button=>button.addEventListener('click',async()=>{try{await deleteDoc(teamDoc('chat',button.dataset.deleteMessage));}catch(error){showMessage(authFriendlyError(error),'error');}}));
     const list=byId('chat-list');list.scrollTop=list.scrollHeight;
   }
   const stopMessages = onSnapshot(messages, snapshot => {
     messagesOnScreen = snapshot.docs.map(item => ({ id: item.id, ...item.data() })).reverse();
     paintChat();
   }, error => showMessage(authFriendlyError(error), 'error'));
-  const stopPictures = onSnapshot(collection(db, 'profiles'), snapshot => {
+  const stopPictures = onSnapshot(teamCollection('profiles'), snapshot => {
     pictures.clear();
     snapshot.docs.forEach(item => pictures.set(item.id, item.data()));
     paintChat();
@@ -424,7 +444,7 @@ function renderChat() {
   byId('chat-form').addEventListener('submit',async event=>{
     event.preventDefault(); const input=byId('chat-text'); const text=input.value.trim();
     if(!text||chatMuted)return;
-    try { await addDoc(collection(db,'chat'),{uid:me.uid,nickname:me.nickname,avatar:me.avatar,admin:me.role==='admin',text,createdAt:serverTimestamp()}); input.value=''; }
+    try { await addDoc(teamCollection('chat'),{uid:me.uid,nickname:me.nickname,avatar:me.avatar,admin:me.role==='admin',text,createdAt:serverTimestamp()}); input.value=''; }
     catch(error){showMessage(authFriendlyError(error),'error');}
   });
 }
@@ -436,10 +456,10 @@ function artRound(now = Date.now()) {
 }
 
 async function saveWeeklyDrawing(strokes, week) {
-  const slots = Array.from({ length: 5 }, (_, index) => doc(db, 'weeklyArt', `${me.uid}_${week}_${index}`));
+  const slots = Array.from({ length: 5 }, (_, index) => teamDoc('weeklyArt', `${me.uid}_${week}_${index}`));
   await runTransaction(db, async tx => {
-    const legacy = await tx.get(doc(db, 'artSlots', me.uid));
-    const oldArt = legacy.data()?.week === week ? await tx.get(doc(db, 'weeklyArt', legacy.data().art)) : null;
+    const legacy = await tx.get(teamDoc('artSlots', me.uid));
+    const oldArt = legacy.data()?.week === week ? await tx.get(teamDoc('weeklyArt', legacy.data().art)) : null;
     const snapshots = await Promise.all(slots.map(slot => tx.get(slot)));
     const open = snapshots.findIndex((snapshot, index) => !snapshot.exists() && (index !== 0 || !oldArt?.exists()));
     if (open < 0) throw new Error('ART_LIMIT');
@@ -461,10 +481,10 @@ async function renderArt() {
   const viewer = byId('drawing-preview');
   viewer.querySelector('button').onclick = () => viewer.close();
   if (!uploadsDisabled) wall.insertAdjacentHTML('beforebegin', '<a class="button button-purple" href="doodle.html">✏️ Draw</a>');
-  const voteRef = doc(db, 'weeklyBallots', `${me.uid}_${week}`);
+  const voteRef = teamDoc('weeklyBallots', `${me.uid}_${week}`);
   try {
     const [arts, ballot] = await Promise.all([
-      getDocs(query(collection(db, 'weeklyArt'), where('week', '==', week))),
+      getDocs(query(teamCollection('weeklyArt'), where('week', '==', week))),
       getDoc(voteRef)
     ]);
     if (!wall.isConnected) return;
@@ -557,7 +577,7 @@ async function renderArt() {
 
 async function loadArtPodium(panel) {
   try {
-    const rounds = await getDocs(query(collection(db, 'artResults'), orderBy('week', 'desc'), limit(12)));
+    const rounds = await getDocs(query(teamCollection('artResults'), orderBy('week', 'desc'), limit(12)));
     if (!panel.isConnected || rounds.empty) return;
     const ranked = rounds.docs.filter(round => Array.isArray(round.data().podium));
     if (!ranked.length) return;
@@ -574,7 +594,7 @@ async function loadArtPodium(panel) {
       const round = ranked.find(item => item.id === selected);
       const podium = round.data().podium;
       gallery.textContent = podium.length ? 'Loading winners…' : 'No votes in this round.';
-      const drawings = await Promise.all(podium.map(place => getDoc(doc(db, 'weeklyArt', place.artId))));
+      const drawings = await Promise.all(podium.map(place => getDoc(teamDoc('weeklyArt', place.artId))));
       if (!gallery.isConnected || selector.value !== selected || !podium.length) return;
       gallery.replaceChildren();
       podium.forEach((place, index) => {
@@ -627,14 +647,14 @@ async function renderPolls(panel) {
       const submit = form.querySelector('button');
       submit.disabled = true;
       try {
-        await addDoc(collection(db, 'teamPolls'), { question, first, second, createdAt: serverTimestamp() });
+        await addDoc(teamCollection('teamPolls'), { question, first, second, createdAt: serverTimestamp() });
         if (panel.isConnected) renderPolls(panel);
       } catch (error) { showMessage(authFriendlyError(error), 'error'); }
       finally { submit.disabled = false; }
     };
   }
   try {
-    const polls = await getDocs(query(collection(db, 'teamPolls'), orderBy('createdAt', 'desc'), limit(5)));
+    const polls = await getDocs(query(teamCollection('teamPolls'), orderBy('createdAt', 'desc'), limit(5)));
     if (!list.isConnected) return;
     if (polls.empty) list.textContent = 'No polls yet.';
     const cards = await Promise.all(polls.docs.map(async poll => {
@@ -666,8 +686,8 @@ async function renderPolls(panel) {
 async function renderTeam() {
   byId('tab-content').innerHTML=`<div class="team-head-card"><span>🧸</span><div><h3>Team buddies</h3><p>Say hello to your fellow game changers.</p></div></div><div id="team-list" class="team-list"><p class="tiny-note">Loading your team…</p></div>${me.role==='admin'?'<section class="admin-panel"><div class="admin-panel-heading"><span>👑</span><div><h3>Team leader tools</h3><p>Manage helpers and keep the club friendly.</p></div></div><div class="invite-controls"><button class="button button-purple" id="new-invite">Make a new team code</button><button class="reaction-button" id="copy-invite" disabled>Copy join link</button></div><div id="invite-output" class="invite-output"></div><div class="photo-lock">Members can share drawings they make in the club.</div></section>':''}`;
   try {
-    const people=await getDocs(collection(db,'profiles'));
-    const memberDocs=me.role==='admin'?await getDocs(collection(db,'members')):null;
+    const people=await getDocs(teamCollection('profiles'));
+    const memberDocs=me.role==='admin'?await getDocs(teamCollection('members')):null;
     const flagMap=memberDocs?Object.fromEntries(memberDocs.docs.map(d=>[d.id,d.data()])):{};
     membersCache=people.docs.map(d=>({id:d.id,...d.data()}));
     byId('team-list').innerHTML=membersCache.length?membersCache.map(person=>{
@@ -717,8 +737,8 @@ async function setupInviteControls() {
       const settings=await getDoc(settingsRef());
       const oldHash=settings.data().inviteHash;
       const batch=writeBatch(db);
-      if(oldHash) batch.update(doc(db,'invites',oldHash),{active:false});
-      batch.set(doc(db,'invites',hash),{active:true,createdBy:me.uid,createdAt:serverTimestamp()});
+      if(oldHash) batch.update(teamDoc('invites',oldHash),{active:false});
+      batch.set(teamDoc('invites',hash),{active:true,createdBy:me.uid,createdAt:serverTimestamp()});
       batch.update(settingsRef(),{inviteHash:hash});
       await batch.commit();
       sessionStorage.setItem('igct_invite_' + me.uid, raw);
@@ -728,15 +748,15 @@ async function setupInviteControls() {
   });
   copyButton.addEventListener('click',async()=>{
     const raw=sessionStorage.getItem('igct_invite_' + me.uid);if(!raw)return;
-    const link=`${location.origin}${location.pathname.replace(/club\.html$/,'')}index.html?invite=${encodeURIComponent(raw)}`;
+    const link=`${location.origin}${location.pathname.replace(/club\.html$/,'')}index.html?invite=${encodeURIComponent(inviteCode(raw))}`;
     try{await navigator.clipboard.writeText(link);showMessage('Team join link copied. Turn it into a QR to share!','success');}catch{showMessage(link);}
   });
 }
 function showInvite(raw) {
   const box=byId('invite-output'); if(!box)return;
-  const link=`${location.origin}${location.pathname.replace(/club\.html$/,'')}index.html?invite=${encodeURIComponent(raw)}`;
+  const link=`${location.origin}${location.pathname.replace(/club\.html$/,'')}index.html?invite=${encodeURIComponent(inviteCode(raw))}`;
   box.innerHTML=`<div id="invite-qr" class="invite-qr"></div><div><p>Team code</p><code id="team-code" style="overflow-wrap:anywhere"></code><p>Scan the QR or paste this code on the join page.</p></div><small>Keep this invite for your group. Make a new one if it gets shared outside the team.</small>`;
-  byId('team-code').textContent = raw;
+  byId('team-code').textContent = inviteCode(raw);
   byId('copy-invite').disabled=false;
   if(window.QRCode)new window.QRCode(byId('invite-qr'),{text:link,width:168,height:168,colorDark:'#2c2552',colorLight:'#ffffff',correctLevel:window.QRCode.CorrectLevel.M});
   else byId('invite-qr').textContent='QR helper is loading — use Copy join link.';
@@ -852,6 +872,7 @@ if(clubPage){
   onAuthStateChanged(auth,async user=>{
     if(!user){location.replace('login.html');return;}
     try{
+      await loadTeamScope(user.uid);
       const memberSnap=await getDoc(memberRef(user.uid));
       const profileSnap=await getDoc(profileRef(user.uid));
       if(!memberSnap.exists()||memberSnap.data().status!=='active'||!profileSnap.exists()){
@@ -859,7 +880,7 @@ if(clubPage){
       }
       me={uid:user.uid,...memberSnap.data(),...profileSnap.data()};
       chatMuted=Boolean(me.chatMuted);uploadsDisabled=Boolean(me.uploadsDisabled);
-      getDoc(doc(db, 'system', 'groupInfo')).then(group => {
+      getDoc(teamDoc('system', 'groupInfo')).then(group => {
         const name = group.data()?.groupName;
         if (name) byId('club-team-name').textContent = name;
       }).catch(() => {});
@@ -893,6 +914,7 @@ if (studioCanvas) {
   onAuthStateChanged(auth, async user => {
     if (!user) return location.replace('login.html');
     try {
+      await loadTeamScope(user.uid);
       const [membership, profile] = await Promise.all([getDoc(memberRef(user.uid)), getDoc(profileRef(user.uid))]);
       if (membership.data()?.status !== 'active' || !profile.exists()) return location.replace('login.html');
       me = { ...profile.data(), uid: user.uid };
@@ -1044,6 +1066,7 @@ if (forgotPin) {
     } finally { button.disabled = checkButton.disabled = userField.disabled = codeField.disabled = false; }
   });
 }
+
 
 
 
