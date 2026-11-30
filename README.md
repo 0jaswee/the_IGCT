@@ -92,11 +92,32 @@ Build 5 appears at the bottom of the home and login pages. Upload the contents o
 
 ## Join an existing team or create one
 
-Build 8 lets new members enter a team invite code, or scan the QR, and join on Firebase Spark. Keep the Team creation password blank for this flow. Existing members continue to log in with their username and PIN.
+Build 9 lets new members enter a team invite code, or scan the QR, and join on Firebase Spark. Keep the Team creation password blank for this flow. Existing members continue to log in with their username and PIN.
 
 The separate Team creation password is only for the first admin creating a new club. Once the club exists, the backend refuses creating a second club. To enable that feature, deploy the Firebase Cloud Functions on Blaze and set the private secret interactively:
 
   firebase functions:secrets:set IGCT_JOIN_PASSWORD --project igct-game-changers-club
   firebase deploy --project igct-game-changers-club --only functions
 
-The creation password is stored in Firebase Secret Manager. Publish the included firestore.rules when updating the site. Invite signup does not need Cloud Functions. To verify the new web files, look for Build 8 on the home or login screen.
+The creation password is stored in Firebase Secret Manager. Publish the included firestore.rules when updating the site. Invite signup does not need Cloud Functions. To verify the new web files, look for Build 9 on the home or login screen.
+
+## Build 9: Team name and reasoning challenge
+
+The creation form requires a team name. It is saved in Firestore and shown in the club header. This project supports one club. Creating another distinct club in the same Firebase project requires a multi-club data model. QR and invite signup still use Firestore directly.
+
+Daily Puzzle now rotates through number patterns, reverse operations, ordering, and multi-step puzzles. A wrong answer shows a hint, and completing the puzzle shows an explanation. The existing daily award remains 3 stars.
+
+### Deploy creation and PIN reset
+
+1. Confirm the intended Firebase project has Blaze and that you are signed into Firebase CLI.
+2. Set the existing team-creation password as the IGCT_JOIN_PASSWORD secret interactively. Keep it out of GitHub.
+3. Install the function dependencies and deploy these callable endpoints to asia-south1:
+
+   npm --prefix functions install
+   firebase functions:secrets:set IGCT_JOIN_PASSWORD --project igct-game-changers-club
+   firebase deploy --project igct-game-changers-club --only functions:registerClubMember,functions:allowPinReset,functions:checkPinReset,functions:finishPinReset
+
+4. In the Firebase/Google Cloud console, confirm the functions' runtime service account can access Firestore. The PIN completion function also needs Firebase Authentication Admin permissions to update and revoke tokens. Check Cloud Functions logs if a callable returns an error.
+5. Upload the web files to the GitHub Pages publishing folder. The home and login footer should show Build 9. With a signed-in team admin, use Allow PIN reset on another active member. Test creating a team only in a fresh project or test database to avoid touching existing membership.
+
+These changes do not require new Firestore rules for the name field or puzzle. The archive includes the existing matching rules for fresh deployments.

@@ -17,7 +17,9 @@ const joinPassword = defineSecret('IGCT_JOIN_PASSWORD');
 export const registerClubMember = onCall({ ...options, secrets: [joinPassword] }, async request => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError('unauthenticated', 'Please sign in first.');
-  const { username, nickname, password, invite } = request.data || {};
+  const { username, nickname, password, invite = '' } = request.data || {};
+  const groupName = typeof request.data?.teamName === 'string'
+    ? request.data.teamName.trim().replace(/\s+/gu, ' ') : '';
   if (typeof username !== 'string' || !/^[a-z0-9_]{3,16}$/.test(username) ||
       typeof nickname !== 'string' || nickname.length < 2 || nickname.length > 20 ||
       typeof invite !== 'string' || (invite && !/^[A-Za-z0-9_-]{32}$/.test(invite)) ||
@@ -27,6 +29,9 @@ export const registerClubMember = onCall({ ...options, secrets: [joinPassword] }
   }
   const expected = joinPassword.value().trim();
   if (!expected) throw new HttpsError('unavailable', 'Club registration is not configured yet.');
+  if (!invite && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'’.!-]{1,39}$/u.test(groupName)) {
+    throw new HttpsError('invalid-argument', 'Enter a team name with 2 to 40 characters.');
+  }
 
   // Track attempts even when the supplied password is invalid.
   const source = hash(request.rawRequest.ip || 'unknown');
@@ -68,7 +73,6 @@ export const registerClubMember = onCall({ ...options, secrets: [joinPassword] }
       return { joined: true };
     }
     if (invite) throw new HttpsError('failed-precondition', 'A team has not been created yet.');
-    const groupName = 'THE INVENCIABLE GAME CHANGERS TEAM (IGCT)';
     tx.create(club, { groupName, adminUid: uid, inviteHash: generatedHash, createdAt });
     tx.create(info, { groupName, createdAt });
     tx.create(member, { ...memberData, role: 'admin' });

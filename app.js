@@ -8,7 +8,7 @@ import {
   deleteDoc, query, orderBy, limit, onSnapshot, runTransaction, serverTimestamp,
   increment, writeBatch
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { setupDrawingTools } from './drawing.js?v=8';
+import { setupDrawingTools } from './drawing.js?v=9';
 import { firebaseConfig } from './firebase-config.js';
 
 const firebaseApp = initializeApp(firebaseConfig);
@@ -119,6 +119,10 @@ byId('join-form')?.addEventListener('submit', async event => {
   const pinAgain = byId('pin-again').value;
   const invite = (byId('invite-code')?.value || '').trim();
   const joinPassword = byId('join-password').value.trim();
+  const teamName = byId('team-name').value.trim().replace(/\s+/gu, ' ');
+  if (!invite && joinPassword && !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'’.!-]{1,39}$/u.test(teamName)) {
+    return writeFormError('join-error', 'Enter a team name with 2 to 40 characters.');
+  }
   if (!invite && !joinPassword) return writeFormError('join-error', 'Enter your team invite code, or open Creating a new team? to use the creation password.');
   if (nickname.length < 2) return writeFormError('join-error', 'Choose a nickname with at least two characters.');
   if (!validUsername(username)) return writeFormError('join-error', 'Use 3–16 letters, numbers, or underscores in your username.');
@@ -163,7 +167,7 @@ byId('join-form')?.addEventListener('submit', async event => {
       });
       result = {};
     } else {
-      result = await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, invite: '' });
+      result = await callClubFunction('registerClubMember', { username, nickname, password: joinPassword, invite: '', teamName });
     }
     if (result.invite) {
       try { sessionStorage.setItem('igct_invite_' + credential.user.uid, result.invite); }
@@ -183,7 +187,7 @@ byId('join-form')?.addEventListener('submit', async event => {
       : error.message === 'MEMBERSHIP_REMOVED' ? 'This account is no longer a team member. Ask your admin for help.'
       : invite && error.code === 'permission-denied' ? 'This invite could not be accepted. Ask your admin for a fresh code or to check the Firebase rules.'
       : rejected ? error.message
-      : String(error.code).startsWith('functions/') ? 'Registration is unavailable. Ask your club admin to check the Firebase setup.'
+      : String(error.code).startsWith('functions/') ? clubFunctionError(error, 'Team creation')
       : authFriendlyError(error);
     writeFormError('join-error', message);
   } finally {
@@ -255,14 +259,50 @@ function starSaveError(error) {
     : authFriendlyError(error);
 }
 
+function reasoningForDate(today) {
+  const day = Math.floor(Date.parse(today + 'T00:00:00Z') / 86400000);
+  const start = day % 7 + 2;
+  const gap = day % 4 + 2;
+  const questions = [
+    {
+      question: 'What number comes next?',
+      sequence: [start, start + gap, start + gap * 2 + 2, start + gap * 3 + 6],
+      answer: start + gap * 4 + 12,
+      wrong: [start + gap * 4 + 10, start + gap * 4 + 14],
+      hint: 'Look at how much each jump grows.',
+      reason: 'The jumps are +' + [gap, gap + 2, gap + 4, gap + 6].join(', +') + '. Each jump grows by 2.'
+    },
+    {
+      question: 'I double a number, add ' + gap + ', and get ' + (start * 2 + gap) + '. What was my number?',
+      answer: start, wrong: [start + gap, start * 2],
+      hint: 'Undo the steps in reverse order.',
+      reason: 'Subtract ' + gap + ' first. Then divide the result by 2.'
+    },
+    {
+      question: 'Maya finished before Dev. Dev finished before Nia. Who finished second?',
+      answer: 'Dev', wrong: ['Maya', 'Nia'],
+      hint: 'Try writing the names in order.',
+      reason: 'Maya is first, Dev is second, and Nia is third.'
+    },
+    {
+      question: 'A code adds ' + gap + ' to every number, then triples it. What is the code for ' + start + '?',
+      answer: (start + gap) * 3, wrong: [start * 3 + gap, start + gap * 3 + 1],
+      hint: 'The order of the two steps matters.',
+      reason: 'First add ' + start + ' and ' + gap + '. Then multiply that sum by 3.'
+    }
+  ];
+  const puzzle = questions[day % questions.length];
+  const choices = [...puzzle.wrong];
+  choices.splice(day % 3, 0, puzzle.answer);
+  return { ...puzzle, choices };
+}
+
 function renderGames() {
   const today = todayInIndia();
   const dailyNumber = Number(today.slice(-2));
   const question = trivia[dailyNumber % trivia.length];
   const mission = missions[dailyNumber % missions.length];
-  const step = 2 + dailyNumber % 5;
-  const first = 1 + dailyNumber % 4;
-  const puzzleAnswer = first + step * 3;
+  const puzzle = reasoningForDate(today);
   const card = byId('tab-content');
   card.innerHTML = `<div class="games-grid">
     <article class="game-card trivia-game"><div class="game-top"><span>🧠</span><small>TEAM TRIVIA</small><b>+5 ⭐</b></div><h3>Quick Brain Boost</h3><p class="game-question">${question.q}</p><div class="answer-list">${question.options.map(option => `<button class="answer-choice" data-answer="${escapeHtml(option)}">${escapeHtml(option)}</button>`).join('')}</div></article>
@@ -271,10 +311,10 @@ function renderGames() {
     <article class="game-card"><h3>🔢 Number Quest <small>+4 ⭐</small></h3><p>What is ${dailyNumber} + 6?</p><div class="answer-list">${[dailyNumber + 5, dailyNumber + 7, dailyNumber + 6].sort((a,b) => (a % 3) - (b % 3)).map(n => `<button type="button" class="answer-choice" data-number="${n}">${n}</button>`).join('')}</div></article>
     <article class="game-card"><h3>💜 Kind Choice <small>+2 ⭐</small></h3><p>A teammate drops their pencils. What could you do?</p><div class="answer-list"><button class="answer-choice" data-kind="yes">Help pick them up</button><button class="answer-choice" data-kind="no">Walk past them</button></div></article>
     <article class="game-card puzzle-card"><div class="puzzle-top"><span aria-hidden="true">🧩</span><h3>Daily Puzzle</h3><b>+3 ⭐</b></div>
-      <p>Tap the next number.</p><div class="puzzle-sequence" aria-label="${first}, ${first + step}, ${first + step * 2}, what comes next?"><span>${first}</span><span>${first + step}</span><span>${first + step * 2}</span><strong>?</strong></div>
-      <div class="answer-list">${[puzzleAnswer - 1, puzzleAnswer, puzzleAnswer + 1]
-        .sort((a,b) => (a % 3) - (b % 3))
-        .map(n => `<button class="answer-choice" data-puzzle="${n}">${n}</button>`).join('')}</div>
+      <p>${escapeHtml(puzzle.question)}</p>
+      ${puzzle.sequence ? `<div class="puzzle-sequence">${puzzle.sequence.map(n => `<span>${n}</span>`).join('')}<strong>?</strong></div>` : ''}
+      <div class="answer-list">${puzzle.choices.map((choice, index) =>
+        `<button class="answer-choice" data-puzzle="${index}">${escapeHtml(choice)}</button>`).join('')}</div>
     </article>
     <article class="game-card stars-game"><div class="game-top"><span>🏆</span><small>TEAM STARS</small><b>Leaderboard</b></div><h3>Cheer each other on</h3><div id="score-list" class="score-list"><p class="tiny-note">Loading team stars…</p></div></article>
   </div>`;
@@ -283,13 +323,13 @@ function renderGames() {
     { id: 'trivia', points: 5, buttons: qsa('[data-answer]', card), correct: button => button.dataset.answer === question.a },
     { id: 'kindness', points: 3, buttons: [byId('mission-done')], correct: () => true },
     { id: 'math', points: 4, buttons: qsa('[data-number]', card), correct: button => Number(button.dataset.number) === dailyNumber + 6 },
-    { id: 'puzzle', points: 3, buttons: qsa('[data-puzzle]', card), correct: button => Number(button.dataset.puzzle) === puzzleAnswer },
+    { id: 'puzzle', points: 3, buttons: qsa('[data-puzzle]', card), hint: puzzle.hint, reason: puzzle.reason, correct: button => puzzle.choices[Number(button.dataset.puzzle)] === puzzle.answer },
     { id: 'choice', points: 2, buttons: qsa('[data-kind]', card), correct: button => button.dataset.kind === 'yes' }
   ];
 
   function paint(task, text) {
     task.buttons.forEach(button => { button.disabled = task.done || task.saving || !task.ready; });
-    task.status.textContent = task.done ? '✅ Done for today' : text;
+    task.status.textContent = task.done ? (task.reason ? '✅ Done for today. ' + task.reason : '✅ Done for today') : text;
   }
 
   for (const task of tasks) {
@@ -302,7 +342,7 @@ function renderGames() {
       button.addEventListener('click', async () => {
         if (todayInIndia() !== today) return selectTab('games');
         if (task.done || task.saving || !task.ready) return;
-        if (!task.correct(button)) return paint(task, 'Try another answer!');
+        if (!task.correct(button)) return paint(task, task.hint || 'Try another answer!');
         task.saving = true;
         paint(task, 'Saving stars…');
         let message = '';
@@ -819,6 +859,10 @@ if(clubPage){
       }
       me={uid:user.uid,...memberSnap.data(),...profileSnap.data()};
       chatMuted=Boolean(me.chatMuted);uploadsDisabled=Boolean(me.uploadsDisabled);
+      getDoc(doc(db, 'system', 'groupInfo')).then(group => {
+        const name = group.data()?.groupName;
+        if (name) byId('club-team-name').textContent = name;
+      }).catch(() => {});
       byId('greeting').textContent=`Hey, ${me.nickname}!`;
       byId('club-avatar').innerHTML = avatarMarkup(me);
       selectTab(['games','art'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home');
@@ -888,6 +932,14 @@ function setupStudioShare(canvas) {
 
 
 
+function clubFunctionError(error, action) {
+  if (error.code === 'functions/not-found') return action + ' is not deployed yet. Ask the Firebase project owner.';
+  if (error.code === 'functions/unavailable' || error.code === 'functions/deadline-exceeded') {
+    return action + ' is unavailable. Ask the Firebase project owner to check the function and its setup.';
+  }
+  return action + ' failed. Ask the Firebase project owner to check the function logs.';
+}
+
 async function callClubFunction(name, data) {
   const { getFunctions, httpsCallable } = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js');
   return (await httpsCallable(getFunctions(firebaseApp, 'asia-south1'), name)(data)).data;
@@ -914,7 +966,7 @@ async function issueResetCode(button) {
     dialog.showModal();
   } catch (error) {
     const message = ['functions/permission-denied','functions/failed-precondition','functions/aborted'].includes(error.code)
-      ? error.message : 'Could not create the reset code. Ask the club owner to check the reset service.';
+      ? error.message : clubFunctionError(error, 'PIN reset');
     showMessage(message, 'error');
   } finally { button.disabled = false; }
 }
@@ -992,6 +1044,7 @@ if (forgotPin) {
     } finally { button.disabled = checkButton.disabled = userField.disabled = codeField.disabled = false; }
   });
 }
+
 
 
 
