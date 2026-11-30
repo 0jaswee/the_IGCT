@@ -8,7 +8,7 @@ import {
   deleteDoc, query, orderBy, limit, onSnapshot, runTransaction, serverTimestamp,
   increment, writeBatch
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { setupDrawingTools } from './drawing.js?v=10';
+import { setupDrawingTools } from './drawing.js?v=12';
 import { firebaseConfig } from './firebase-config.js';
 
 const firebaseApp = initializeApp(firebaseConfig);
@@ -1066,6 +1066,7 @@ if (forgotPin) {
     } finally { button.disabled = checkButton.disabled = userField.disabled = codeField.disabled = false; }
   });
 }
+
 
 
 

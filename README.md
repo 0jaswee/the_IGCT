@@ -103,7 +103,7 @@ The creation password is stored in Firebase Secret Manager. Publish the included
 
 ## Build 9: Team name and reasoning challenge
 
-The creation form requires a team name. It is saved in Firestore and shown in the club header. This project supports one club. Creating another distinct club in the same Firebase project requires a multi-club data model. QR and invite signup still use Firestore directly.
+The creation form requires a team name. It is saved in Firestore and shown in the club header. Build 11 supports multiple clubs with one team per member username. QR and invite signup still use Firestore directly.
 
 Daily Puzzle now rotates through number patterns, reverse operations, ordering, and multi-step puzzles. A wrong answer shows a hint, and completing the puzzle shows an explanation. The existing daily award remains 3 stars.
 
@@ -122,21 +122,23 @@ Daily Puzzle now rotates through number patterns, reverse operations, ordering, 
 
 These changes do not require new Firestore rules for the name field or puzzle. The archive includes the existing matching rules for fresh deployments.
 
-## Build 10: Super Admin and separate teams
+## Build 12: Super Admin and separate teams
 
-Open admin.html to manage all teams. Each newly created team has its own members, chat, votes, drawings, and scores. Existing IGCT data stays in the Legacy team, and existing invite codes still work for that team. A username belongs to one team. To create another team, use another member username. Each team still requires the Firebase creation secret.
+Choose Super Admin Login on the homepage, or open admin.html directly, to manage all teams. Each newly created team has its own members, chat, votes, drawings, and scores. Existing IGCT data stays in the Legacy team, and existing invite codes still work for that team. A username belongs to one team. To create another team, use another member username. Each team still requires the Firebase creation secret.
+
+The Super Admin page uses a separate Firebase sign-in session. Signing in or out there leaves the member's session on the same browser intact.
 
 Delete team disables member access and new joins immediately. Restore team makes it available again. Team records and drawings remain stored. The dashboard can rename teams, replace invites, change member roles, restore or pause membership, and repair chat or art permissions. Changes are recorded in superAdminAudit. The weekly art workflow processes active teams separately.
 
 ### Activate the super-admin account
 
-1. In Firebase Authentication, add an Email/Password user with the email ojaswee@superadmin.igct.invalid. Enter your chosen initial password there. The archive does not contain a password.
+1. In Firebase Authentication, enable Email/Password and add the user `ojaswee@superadmin.igct.invalid` if the account is missing. Set a private initial password in Firebase.
 2. With project-owner Application Default Credentials configured, run npm --prefix functions install and then node functions/grant-super-admin.mjs. This grants the server-side superAdmin claim to that one account.
 3. Confirm Cloud Functions is available on Blaze. Set IGCT_JOIN_PASSWORD with firebase functions:secrets:set IGCT_JOIN_PASSWORD --project igct-game-changers-club. Deploy from this folder:
    
    firebase deploy --project igct-game-changers-club --only functions,firestore:rules
 
-4. Upload the website files and open admin.html. Sign in as ojaswee. Use Change password to set a private password of at least 12 characters.
+4. Upload the website files to the GitHub Pages publishing folder. Check that the homepage footer shows Build 12 and choose Super Admin Login. Sign in as `ojaswee` and check that the dashboard loads the team list. Use Change password to update the administrator password.
 
 ### If team creation fails
 
@@ -145,3 +147,4 @@ Check registerClubMember in Firebase Functions and read its logs. Confirm it is 
    firebase functions:log --project igct-game-changers-club --only registerClubMember
 
 Deploy the new web files and Firestore rules together. They contain the scope lookup used for each team. Do not commit service account keys or passwords.
+

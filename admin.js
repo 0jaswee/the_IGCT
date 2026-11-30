@@ -6,7 +6,7 @@ import {
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js';
 import { firebaseConfig } from './firebase-config.js';
 
-const app = initializeApp(firebaseConfig);
+const app = initializeApp(firebaseConfig, 'igct-super-admin');
 const auth = getAuth(app);
 const endpoint = httpsCallable(getFunctions(app, 'asia-south1'), 'manageSuperAdmin');
 const get = id => document.getElementById(id);
@@ -18,6 +18,27 @@ let memberCursor = '';
 let selected = null;
 let teams = [];
 let viewVersion = 0;
+
+function adminError(error) {
+  switch (error.code) {
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Check your admin ID and password.';
+    case 'auth/operation-not-allowed':
+      return 'Ask the Firebase project owner to enable Email/Password sign-in.';
+    case 'auth/network-request-failed':
+    case 'functions/unavailable':
+    case 'functions/deadline-exceeded':
+      return 'Could not reach Firebase. Try again in a moment.';
+    case 'functions/internal':
+      return 'Firebase could not complete the request. Ask the project owner to check the manageSuperAdmin logs.';
+    case 'functions/not-found':
+      if (!error.message?.includes('Team')) return 'Ask the Firebase project owner to check the manageSuperAdmin deployment in asia-south1.';
+      break;
+  }
+  return error.message || 'The request could not be completed.';
+}
 
 function button(text, run) {
   const control = document.createElement('button');
@@ -32,11 +53,8 @@ async function busy(control, run) {
   control.disabled = true;
   notice('');
   try { await run(); }
-  catch (error) {
-    notice(error.code === 'functions/not-found' && !error.message?.includes('Team')
-      ? 'The super-admin function has not been deployed or is unavailable.'
-      : error.message || 'The request could not be completed.');
-  } finally { control.disabled = false; }
+  catch (error) { notice(adminError(error)); }
+  finally { control.disabled = false; }
 }
 
 get('admin-login').onsubmit = event => {
@@ -47,7 +65,7 @@ get('admin-login').onsubmit = event => {
     if (!/^[a-z0-9_]{3,30}$/i.test(fields.get('id').trim())) throw new Error('Enter a valid admin ID.');
     const session = await signInWithEmailAndPassword(auth, adminEmail(fields.get('id')), fields.get('password'));
     form.elements.password.value = '';
-    if ((await session.user.getIdTokenResult(true)).claims.superAdmin !== true) {
+    if ((await session.user.getIdTokenResult()).claims.superAdmin !== true) {
       await signOut(auth);
       throw new Error('This account does not have super-admin access.');
     }
